@@ -2441,7 +2441,7 @@ static void AM_drawPlayers (void)
     for (i = 0; i < maxplayers; i++)
     {
         p = &players[i];
-        if ((deathmatch && !singledemo && p == plr) || !playeringame[i])
+        if ((deathmatch && !singledemo && p != plr) || !playeringame[i])
             continue;
 
         color = their_colors[their_color];
@@ -2456,13 +2456,6 @@ static void AM_drawPlayers (void)
         {
             pt.x = p->mo->x >> FRACTOMAPBITS;
             pt.y = p->mo->y >> FRACTOMAPBITS;
-        }
-
-        // [JN] Prevent arrow jitter in non-hires mode.
-        if (vid_resolution == 1)
-        {
-            pt.x = FTOM(MTOF(pt.x));
-            pt.y = FTOM(MTOF(pt.y));
         }
 
         AM_transformPoint(&pt);
