@@ -784,7 +784,8 @@ static inline boolean CheckLocalView(const player_t *player)
     // Don't use localview if a demo is playing or recording.
     !demoplayback && !demorecording &&
     // Don't use localview during a netgame (single-player only).
-    !netgame
+    // But "-solo-net" runs without a session, so it is fine there.
+    (!netgame || solonet)
   );
 }
 
