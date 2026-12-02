@@ -616,6 +616,7 @@ void R_InitBuffer(int width, int height)
 
     // [PN] Handle resize: calculate horizontal offset (viewwindowx).
     viewwindowx = (SCREENWIDTH - width) >> 1;
+    viewwindowx -= viewwindowx % vid_resolution;
 
     // [PN] Calculate column offsets (columnofs).
     for (i = 0; i < width; i++) 
@@ -627,8 +628,11 @@ void R_InitBuffer(int width, int height)
     // Simplified using ternary operator.
     viewwindowy = (width == SCREENWIDTH) ? 0 : (SCREENHEIGHT - SBARHEIGHT - height) >> 1;
 
-    // [crispy] make sure viewwindowy is always an even number
-    viewwindowy &= ~1;
+    // [PN] Keep the offset aligned to the renderer scale: the bezel patches are
+    // drawn in unscaled coordinates and must land exactly on the view edges,
+    // otherwise a one pixel strip of the background shows up at vid_resolution
+    // higher than 1.
+    viewwindowy -= viewwindowy % vid_resolution;
 
     // [PN] Precalculate row offsets (ylookup) for each row.
     for (i = 0; i < height; i++) 
@@ -664,9 +668,6 @@ void R_FillBackScreen (void)
         background_buffer = Z_Malloc(size * sizeof(*background_buffer), PU_STATIC, 0);
     }
 
-    // [PN] Adjust for precision issues on lower screen sizes
-    const int yy = (dp_screen_size < 6) ? 1 : 0;
-
     // [PN] Use a separate buffer for drawing
     V_UseBuffer(background_buffer);
 
@@ -676,20 +677,19 @@ void R_FillBackScreen (void)
     // [crispy] Unified flat filling function
     V_FillFlat(0, SCREENHEIGHT - SBARHEIGHT, 0, SCREENWIDTH, src, background_buffer);
 
-    // [PN] Calculate patch positions.
-    // Align horizontal view edges robustly on high renderer scales (3x+):
-    // use ceiling division for the left edge (prevents left-side seam) and
-    // floor division for the right edge (prevents right-side seam).
-    const int view_x = (viewwindowx + vid_resolution - 1) / vid_resolution;
+    // [PN] Calculate patch positions from the actual view offset, rounding
+    // towards the top/left so the bezel overlaps the view instead of leaving a
+    // gap on the opposite side.
+    const int view_x = viewwindowx / vid_resolution;
     const int view_y = viewwindowy / vid_resolution;
-    const int view_w = ((viewwindowx + scaledviewwidth) / vid_resolution) - view_x;
+    const int view_w = scaledviewwidth / vid_resolution;
     const int view_h = viewheight / vid_resolution;
     const int delta = WIDESCREENDELTA;
 
     // [PN] Draw top and bottom borders
     for (int x = view_x; x < view_x + view_w; x += 16)
     {
-        V_DrawPatch(x - delta, view_y - 4 + yy, W_CacheLumpName(DEH_String("bordt"), PU_CACHE));
+        V_DrawPatch(x - delta, view_y - 4, W_CacheLumpName(DEH_String("bordt"), PU_CACHE));
         V_DrawPatch(x - delta, view_y + view_h, W_CacheLumpName(DEH_String("bordb"), PU_CACHE));
     }
 
@@ -701,8 +701,8 @@ void R_FillBackScreen (void)
     }
 
     // [PN] Draw corners
-    V_DrawPatch(view_x - 4 - delta, view_y - 4 + yy, W_CacheLumpName(DEH_String("bordtl"), PU_CACHE));
-    V_DrawPatch(view_x + view_w - delta, view_y - 4 + yy, W_CacheLumpName(DEH_String("bordtr"), PU_CACHE));
+    V_DrawPatch(view_x - 4 - delta, view_y - 4, W_CacheLumpName(DEH_String("bordtl"), PU_CACHE));
+    V_DrawPatch(view_x + view_w - delta, view_y - 4, W_CacheLumpName(DEH_String("bordtr"), PU_CACHE));
     V_DrawPatch(view_x + view_w - delta, view_y + view_h, W_CacheLumpName(DEH_String("bordbr"), PU_CACHE));
     V_DrawPatch(view_x - 4 - delta, view_y + view_h, W_CacheLumpName(DEH_String("bordbl"), PU_CACHE));
 
@@ -746,9 +746,12 @@ void R_DrawViewBorder (void)
         return;
     }
 
+    // [PN] Take the actual view offset: it is not always (avail - viewheight)/2,
+    // and a one pixel mismatch leaves an unpainted row between the view and the
+    // bezel, which keeps whatever was on the screen before.
     const int avail = SCREENHEIGHT - SBARHEIGHT;
-    const int top = (avail - viewheight) / 2;
-    const int side = (SCREENWIDTH - scaledviewwidth) / 2;
+    const int top = viewwindowy;
+    const int side = viewwindowx;
     const int bottom = avail - top - viewheight;
 
     // Top and bottom full-width bands.

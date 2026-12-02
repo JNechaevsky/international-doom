@@ -1326,6 +1326,7 @@ void R_InitBuffer(int width, int height)
 
     // [PN] Handle resize: calculate horizontal offset (viewwindowx).
     viewwindowx = (SCREENWIDTH - width) >> 1;
+    viewwindowx -= viewwindowx % vid_resolution;
 
     // [PN] Column base offsets in transposed memory.
     for (i = 0; i < width; i++) 
@@ -1334,8 +1335,13 @@ void R_InitBuffer(int width, int height)
     }
 
     // [PN] Calculate vertical offset (viewwindowy).
-    // Simplified using ternary operator.
     viewwindowy = (width == SCREENWIDTH) ? 0 : (SCREENHEIGHT - SBARHEIGHT - height) >> 1;
+
+    // [PN] Keep the offset aligned to the renderer scale: the bezel patches are
+    // drawn in unscaled coordinates and must land exactly on the view edges,
+    // otherwise a one pixel strip of the background shows up at vid_resolution
+    // higher than 1.
+    viewwindowy -= viewwindowy % vid_resolution;
 
     // [PN] Precalculate row pointers (offset within the transposed column).
     for (i = 0; i < height; i++) 
