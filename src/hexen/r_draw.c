@@ -756,20 +756,22 @@ void R_DrawViewBorder(void)
     if (scaledviewwidth == SCREENWIDTH || background_buffer == NULL)
         return;
 
-    const int top = ((SCREENHEIGHT - SBARHEIGHT) - viewheight) / 2;
+    const int avail = SCREENHEIGHT - SBARHEIGHT;
+    const int top = (avail - viewheight) / 2;
     const int side = (SCREENWIDTH - scaledviewwidth) / 2;
+    const int bottom = avail - top - viewheight;
 
     // Top and bottom full-width bands.
     if (top > 0)
     {
         R_VideoErase(0, 0, SCREENWIDTH, top);
-        R_VideoErase(0, top + viewheight, SCREENWIDTH, top + 1);
+        R_VideoErase(0, top + viewheight, SCREENWIDTH, bottom);
     }
 
     // Left and right borders along the view height.
     if (side > 0)
     {
-        R_VideoErase(0, top, side, viewheight + 1);
-        R_VideoErase(SCREENWIDTH - side, top, side, viewheight + 1);
+        R_VideoErase(0, top, side, avail - top);
+        R_VideoErase(SCREENWIDTH - side, top, side, avail - top);
     }
 }
