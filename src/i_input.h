@@ -25,6 +25,7 @@
 #include "doomtype.h"
 
 #include "SDL.h"
+#include "tables.h"
 
 
 #define MAX_MOUSE_BUTTONS 8
@@ -46,6 +47,7 @@ int I_MouseStrafeDivisor(void);
 void I_BindInputVariables(void);
 void I_ReadMouse(void);
 void I_ReadMouseUncapped(void); // [crispy]
+angle_t I_SmoothViewAngle(angle_t target); // [PN]
 
 // I_StartTextInput begins text input, activating the on-screen keyboard
 // (if one is used). The caller indicates that any entered text will be

@@ -19,6 +19,7 @@
 //
 
 
+#include <math.h>
 #include "SDL.h"
 #include "SDL_keycode.h"
 
@@ -30,6 +31,7 @@
 #include "m_argv.h"
 #include "m_config.h"
 #include "m_fixed.h" // [crispy]
+#include "tables.h"
 
 #include "id_vars.h"
 
@@ -504,6 +506,73 @@ void I_ReadMouseUncapped(void)
 
         newfastmouse = true;
     }
+}
+
+// [PN] Time constant of the frame-rate view smoothing, in milliseconds.
+#define VIEW_SMOOTH_MS 10.0
+
+// -----------------------------------------------------------------------------
+// I_SmoothViewAngle
+//  [PN] Mouse reports arrive unevenly, so the raw per-frame turn would step the
+//  camera unevenly at speed. Follow the target angle instead, with a short
+//  time constant: small lag, but even motion.
+// -----------------------------------------------------------------------------
+
+angle_t I_SmoothViewAngle (const angle_t target)
+{
+    static angle_t last_target;
+    static double  lag;
+    static boolean valid;
+    static uint64_t lastus;
+
+    // How much the target moved since the previous frame. Small by design, so
+    // the angle arithmetic stays far away from the wrap point.
+    const int step = (int) (target - last_target);
+
+    if (!valid)
+    {
+        valid = true;
+        last_target = target;
+        lastus = I_GetTimeUS();
+
+        return target;
+    }
+
+    if (step > ANG90 || step < -ANG90)
+    {
+        last_target = target;
+        lastus = I_GetTimeUS();
+        lag = 0.0;
+
+        return target;
+    }
+
+    last_target = target;
+
+    const uint64_t now = I_GetTimeUS();
+    const double dt = (double) (now - lastus) / 1000.0;
+
+    lastus = now;
+
+    // A long gap means a pause or a menu: snap, do not chase.
+    if (dt <= 0.0 || dt >= 100.0)
+    {
+        lag = 0.0;
+
+        return target;
+    }
+
+    lag = lag * exp(-dt / VIEW_SMOOTH_MS) + (double) step;
+
+    // Safety net: never let the view trail by a significant angle.
+    if (lag > 1073741824.0 || lag < -1073741824.0)
+    {
+        lag = 0.0;
+
+        return target;
+    }
+
+    return target - (angle_t) (int) lag;
 }
 
 // Bind all variables controlling input options.
