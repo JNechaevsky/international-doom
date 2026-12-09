@@ -1382,12 +1382,16 @@ void M_SetConfigDir(const char *dir)
 void M_SetMusicPackDir(void)
 {
     const char *current_path;
-    char *prefdir, *music_pack_path, *readme_path;
+    char *prefdir, *music_pack_path, *readme_path, *musicdir;
 
     current_path = M_GetStringVariable("music_pack_path");
 
     if (current_path != NULL && strlen(current_path) > 0)
     {
+        char *const resolved = M_ResolveConfigPath(current_path);
+
+        M_MakeDirectory(resolved);
+        free(resolved);
         return;
     }
 
@@ -1404,18 +1408,19 @@ void M_SetMusicPackDir(void)
         return;
     }
     music_pack_path = M_StringJoin(prefdir, "music-packs", NULL);
-
-    M_MakeDirectory(prefdir);
-    M_MakeDirectory(music_pack_path);
     M_SetVariable("music_pack_path", music_pack_path);
+
+    musicdir = M_ResolveConfigPath(music_pack_path);
+    M_MakeDirectory(musicdir);
 
     // We write a README file with some basic instructions on how to use
     // the directory.
-    readme_path = M_StringJoin(music_pack_path, DIR_SEPARATOR_S,
+    readme_path = M_StringJoin(musicdir, DIR_SEPARATOR_S,
                                "README.txt", NULL);
     M_WriteFile(readme_path, MUSIC_PACK_README, strlen(MUSIC_PACK_README));
 
     free(readme_path);
+    free(musicdir);
     free(music_pack_path);
 #ifdef _WIN32
     // [JN] Note: prefdir not gathered via SDL_GetPrefPath,
@@ -1424,6 +1429,37 @@ void M_SetMusicPackDir(void)
 #else
     SDL_free(prefdir);
 #endif
+}
+
+char *M_ResolveConfigPath (const char *path)
+{
+    const char *p = path;
+
+    if (p == NULL || p[0] == '\0')
+    {
+        return M_StringDuplicate("");
+    }
+
+    if (exedir == NULL)
+    {
+        return M_StringDuplicate(p);
+    }
+
+    if (p[0] == DIR_SEPARATOR || p[0] == '/'
+#ifdef _WIN32
+    || (isalpha((unsigned char) p[0]) && p[1] == ':')
+#endif
+    )
+    {
+        return M_StringDuplicate(p);
+    }
+
+    if (p[0] == '.' && (p[1] == DIR_SEPARATOR || p[1] == '/'))
+    {
+        p += 2;
+    }
+
+    return M_StringJoin(exedir, p, NULL);
 }
 
 // -----------------------------------------------------------------------------
@@ -1455,6 +1491,7 @@ char *M_GetSaveGameDir(const char *iwadname)
     char *savegamedir;
     char *topdir;
     int p;
+    boolean keepcfg = false;
 
     //!
     // @arg <directory>
@@ -1496,14 +1533,15 @@ char *M_GetSaveGameDir(const char *iwadname)
 
         if (existing_path != NULL && strlen(existing_path) > 0)
         {
-            // Variable existing, use it's path.
-            savegamedir = M_StringDuplicate(SavePathConfig);
+            savegamedir = M_ResolveConfigPath(SavePathConfig);
         }
         else
         {
-            // Config file variable not existing or emptry, generate a path.
-            savegamedir = M_StringJoin(".\\", "savegames", NULL);
+            // Config file variable not existing or empty, generate a path.
+            SavePathConfig = M_StringJoin(".\\", "savegames", NULL);
+            savegamedir = M_ResolveConfigPath(SavePathConfig);
         }
+        keepcfg = true;
         M_MakeDirectory(savegamedir);
 #else
 	savegamedir = M_StringDuplicate("");
@@ -1530,7 +1568,11 @@ char *M_GetSaveGameDir(const char *iwadname)
     // parameters are not present:
     if (!M_ParmExists("-savedir") && !M_ParmExists("-cdrom"))
     {
-        SavePathConfig = savegamedir;
+        if (!keepcfg)
+        {
+            SavePathConfig = savegamedir;
+        }
+
         // add separator at end just in case
         savegamedir = M_StringJoin(savegamedir, DIR_SEPARATOR_S, NULL);
     }
@@ -1579,10 +1621,15 @@ char *M_GetAutoloadDir(const char *iwadname)
 #endif
     }
 
-    M_MakeDirectory(autoload_path);
+    {
+        char *const basedir = M_ResolveConfigPath(autoload_path);
+        M_MakeDirectory(basedir);
 
-    result = M_StringJoin(autoload_path, DIR_SEPARATOR_S, iwadname, NULL);
-    M_MakeDirectory(result);
+        result = M_StringJoin(basedir, DIR_SEPARATOR_S, iwadname, NULL);
+        M_MakeDirectory(result);
+
+        free(basedir);
+    }
 
     // TODO: Add README file
 
@@ -1626,21 +1673,21 @@ void M_SetScreenshotDir (const char *wadname)
 
         if (existing_path != NULL && strlen(existing_path) > 0)
         {
-            // Variable existing, use it's path.
-            screenshotdir = M_StringDuplicate(ShotPathConfig);
+            screenshotdir = M_ResolveConfigPath(ShotPathConfig);
         }
         else
         {
 #ifdef _WIN32
             // [JN] Always use "screenshots" folder in program folder.
-            screenshotdir = M_StringJoin(".\\", "screenshots", NULL);
+            ShotPathConfig = M_StringJoin(".\\", "screenshots", NULL);
+            screenshotdir = M_ResolveConfigPath(ShotPathConfig);
 #else
             // ~/.local/share/inter-doom/screenshots
             screenshotdir = M_StringJoin(configdir, "screenshots", NULL);
+            ShotPathConfig = screenshotdir;
 #endif
         }
         M_MakeDirectory(screenshotdir);
-        ShotPathConfig = screenshotdir;
         // add separator at end just in case
         screenshotdir = M_StringJoin(screenshotdir, DIR_SEPARATOR_S, NULL);
     }
