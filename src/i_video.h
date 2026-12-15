@@ -35,11 +35,11 @@
 #define ORIGHEIGHT 200 // [crispy]
 
 // [JN] Maximum available rendering resolution.
-#define MAXHIRES 6
+#define MAXHIRES 10
 
 // [JN] Allocate enough to support higher rendering resolutions and 32:9 ratio.
-#define MAXWIDTH  5136 // [crispy] [JN] 856 * 6
-#define MAXHEIGHT 1200 // [crispy] [JN] 200 * 6
+#define MAXWIDTH  856 * MAXHIRES // [crispy]
+#define MAXHEIGHT 200 * MAXHIRES // [crispy]
 
 extern int SCREENWIDTH;
 extern int SCREENHEIGHT;
@@ -74,7 +74,7 @@ enum
 // Screen height used when vid_aspect_ratio_correct=true.
 
 #define ORIGHEIGHT_4_3 240 // [crispy]
-#define MAXHEIGHT_4_3 1440 // [crispy] [JN] 240 * 6
+#define MAXHEIGHT_4_3  240 * MAXHIRES // [crispy]
 
 extern int SCREENHEIGHT_4_3;
 

@@ -1203,7 +1203,7 @@ static MenuItem_t ID_Menu_Video_1[] = {
 };
 
 static Menu_t ID_Def_Video_1 = {
-    ID_MENU_LEFTOFFSET, ID_MENU_TOPOFFSET,
+    ID_MENU_LEFTOFFSET - 16, ID_MENU_TOPOFFSET,
     M_Draw_ID_Video_1,
     ITEMCOUNT(ID_Menu_Video_1), ID_Menu_Video_1,
     0,
@@ -1234,18 +1234,27 @@ static void M_Draw_ID_Video_1 (void)
                  vid_resolution == 4 ? "4X (800P)"  :
                  vid_resolution == 5 ? "5X (1000P)" :
                  vid_resolution == 6 ? "6X (1200P)" :
+                 vid_resolution == 7 ? "7X (1400P)" :
+                 vid_resolution == 8 ? "8X (1600P)" :
+                 vid_resolution == 9 ? "9X (1800P)" :
+                 vid_resolution == 10 ? "10X (2000P)" :
                                        "CUSTOM");
+
     MN_DrTextAGlow(str, M_ItemRightAlign(str), 30,
                         vid_resolution == 1 ? cr[CR_DARKRED] :
                         vid_resolution == 2 ||
                         vid_resolution == 3 ? cr[CR_GREEN_HX] :
                         vid_resolution == 4 ||
-                        vid_resolution == 5 ? cr[CR_YELLOW] : cr[CR_ORANGE_HR],
+                        vid_resolution == 5 ? cr[CR_YELLOW] :
+                        vid_resolution == 6 || 
+                        vid_resolution == 7 ? cr[CR_ORANGE_HR] : cr[CR_RED],
                             vid_resolution == 1 ? cr[CR_RED_BRIGHT] :
                             vid_resolution == 2 ||
                             vid_resolution == 3 ? cr[CR_GREEN_HX_BRIGHT] :
                             vid_resolution == 4 ||
-                            vid_resolution == 5 ? cr[CR_YELLOW_BRIGHT] : cr[CR_ORANGE_HR_BRIGHT],
+                            vid_resolution == 5 ? cr[CR_YELLOW_BRIGHT] :
+                            vid_resolution == 6 ||
+                            vid_resolution == 7 ? cr[CR_ORANGE_HR_BRIGHT] : cr[CR_RED_BRIGHT],
                                 LINE_ALPHA(1));
 
     // Widescreen mode
@@ -1324,7 +1333,7 @@ static void M_Draw_ID_Video_1 (void)
     }
 
     // < Scroll pages >
-    M_DrawScrollPages(ID_MENU_LEFTOFFSET, 160, 14, "1/2");
+    M_DrawScrollPages(ID_MENU_LEFTOFFSET - 16, 160, 14, "1/2");
 }
 
 static void M_ID_TrueColorHook (void)
