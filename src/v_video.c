@@ -287,6 +287,24 @@ void V_DrawPatch(int x, int y, patch_t *patch)
 }
 
 // -----------------------------------------------------------------------------
+// V_BlendDarkRun
+//  [PN] Darkens a run of screen pixels by a constant alpha.
+// -----------------------------------------------------------------------------
+
+static void V_BlendDarkRun (pixel_t *p, int n, const int sa, const boolean use_tc)
+{
+    if (use_tc)
+    {
+        while (n--) { *p = I_BlendDark_32(*p, sa); p++; }
+    }
+    else
+    {
+        while (n--) { *p = I_BlendDark_8 (*p, sa); p++; }
+    }
+}
+
+
+// -----------------------------------------------------------------------------
 // V_DrawShadowedPatch
 //  Masks a column based masked pic to the screen.
 // -----------------------------------------------------------------------------
@@ -635,15 +653,55 @@ void V_DrawShadowedPatchOptional(int x, int y, int shadow_type, patch_t *patch)
             {
                 // Note: previously used drawshadow_*; now inlined dark blend.
                 // Source index was not used for darkening; we blend a constant alpha.
-                int n = count2;
-                if (use_tc)
+                // [PN] The shadow is the glyph shifted by vres screen pixels, and the
+                // glyph is drawn over it right afterwards: blend only the pixels the
+                // glyph of the column x + vres does not cover.
+                const int row0 = top + vres + ((top < 0) ? -top : 0);
+                int cur = row0;
+                const int end = row0 + count2;
+
+                if (!use_trans && ldy == ((fixed_t)vres << FRACBITS) &&
+                    x + vres < sw && col + (fixed_t)vres * ldxi < (w << FRACBITS))
                 {
-                    while (n--) { *dest2 = I_BlendDark_32(*dest2, sa); dest2++; }
+                    const column_t *g = (const column_t *)((const byte *)patch +
+                        LONG(patch->columnofs[(col + (fixed_t)vres * ldxi) >> FRACBITS]));
+                    int gtop = -1;
+
+                    while (g->topdelta != 0xff && cur < end)
+                    {
+                        int g0, g1;
+
+                        if (g->topdelta <= gtop)
+                            gtop += g->topdelta;
+                        else
+                            gtop = g->topdelta;
+
+                        g0 = ((y + gtop) * ldy) >> FRACBITS;
+                        g1 = g0 + ((g->length * ldy) >> FRACBITS);
+                        if (g1 > sh)
+                            g1 = sh;
+                        if (g0 < 0)
+                            g0 = 0;
+
+                        if (g1 > cur)
+                        {
+                            if (g0 >= end)
+                                break;
+                            if (g0 > cur)
+                            {
+                                V_BlendDarkRun(dest2 + (cur - row0), g0 - cur, sa, use_tc);
+                                cur = g0;
+                            }
+                            if (g1 > cur)
+                                cur = g1;
+                        }
+
+                        g = (const column_t *)((const byte *)g + g->length + 4);
+                    }
                 }
-                else
-                {
-                    while (n--) { *dest2 = I_BlendDark_8 (*dest2, sa); dest2++; }
-                }
+
+                if (cur < end)
+                    V_BlendDarkRun(dest2 + (cur - row0), end - cur, sa, use_tc);
             }
 
             // --- Draw the actual patch (four specialized fast paths) ---
