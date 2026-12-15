@@ -36,6 +36,7 @@ static unsigned char *stbi_write_png_to_mem(const unsigned char *pixels, int str
 #include "i_swap.h"
 #include "i_system.h"
 #include "i_video.h"
+#include "i_threads.h"
 #include "m_bbox.h"
 #include "m_config.h"
 #include "m_misc.h"
@@ -128,58 +129,54 @@ void V_CopyRect(int srcx, int srcy, pixel_t *source,
 // Masks a column based masked pic to the screen.
 // -----------------------------------------------------------------------------
 
-void V_DrawPatch(int x, int y, patch_t *patch)
+typedef struct
 {
-    int count;
-    int col;
+    patch_t       *patch;
+    pixel_t       *desttop0;
+    const pixel_t *pal;
+    const byte    *xlat;
+    boolean        use_trans;
+    boolean        use_tc;
+    int            sw;
+    int            sh;
+    int            y;
+    int            w;
+    int            x0;
+    fixed_t        col0;
+    fixed_t        ldx;
+    fixed_t        ldy;
+    fixed_t        ldxi;
+    fixed_t        ldyi;
+} vpatch_job_t;
+
+// -----------------------------------------------------------------------------
+// V_DrawPatchRange
+//  [PN] Draws columns [i0, i1) of a scaled patch; safe to call from threads.
+// -----------------------------------------------------------------------------
+
+static void V_DrawPatchRange (void *userdata, const int i0, const int i1)
+{
+    const vpatch_job_t *job = (const vpatch_job_t *)userdata;
+    const int sh = job->sh;
+    const int sw = job->sw;
+    const int y  = job->y;
+    patch_t *patch = job->patch;
+    const pixel_t *pal = job->pal;
+    const byte *xlat = job->xlat;
+    const boolean use_trans = job->use_trans;
+    const boolean use_tc = job->use_tc;
+    const fixed_t ldy = job->ldy;
+    const fixed_t ldxi = job->ldxi;
+    const fixed_t ldyi = job->ldyi;
     column_t *column;
-    pixel_t *desttop;
     pixel_t *dest;
     byte *source;
-    int w;
+    int count;
+    fixed_t col = job->col0 + i0 * ldxi;
+    int x = job->x0 + i0;
+    pixel_t *desttop = job->desttop0 + (size_t)i0 * sh;
 
-    // ---- Hot globals cached locally (helps register allocation) ----
-    const int      sw       = SCREENWIDTH;
-    const int      sh       = SCREENHEIGHT;
-    const int      ws_delta = WIDESCREENDELTA;
-    pixel_t *restrict dst_screen = dest_screen;
-    const pixel_t *restrict pal  = pal_color;
-    const boolean  use_tc  = vid_truecolor;
-
-    const fixed_t ldx  = dx;
-    const fixed_t ldy  = dy;
-    const fixed_t ldxi = dxi;
-    const fixed_t ldyi = dyi;
-
-    // Fast-path flags/pointers (constant for the whole call).
-    const boolean use_trans = dp_translucent;
-    const byte *restrict xlat = dp_translation;
-
-    // Position patch (Crispy-Doom style offsets + widescreen).
-    y -= SHORT(patch->topoffset);
-    x -= SHORT(patch->leftoffset);
-    x += ws_delta; // horizontal widescreen offset
-
-    // Left clipping in fixed-point column space.
-    col = 0;
-    if (x < 0)
-    {
-        col += ldxi * ((-x * ldx) >> FRACBITS);
-        x = 0;
-    }
-
-    // Compute top pointer of the first column on the destination buffer.
-    desttop = dst_screen
-            + ((x * ldx) >> FRACBITS) * sh
-            + ((y * ldy) >> FRACBITS);
-
-    w = SHORT(patch->width);
-
-    // Convert x to screen-space pixels once; inner loop just ++x.
-    x = (x * ldx) >> FRACBITS;
-
-    // Iterate columns in fixed-point (scaled drawing).
-    for (; col < (w << FRACBITS); x++, col += ldxi, desttop += sh)
+    for (int i = i0; i < i1; i++, x++, col += ldxi, desttop += sh)
     {
         int topdelta = -1;
 
@@ -285,6 +282,58 @@ void V_DrawPatch(int x, int y, patch_t *patch)
         }
     }
 }
+
+// [PN] Patch drawing is split over the thread pool once it has enough columns.
+#define V_PATCH_PARALLEL_MIN 512
+#define V_PATCH_CHUNK         64
+
+void V_DrawPatch(int x, int y, patch_t *patch)
+{
+    vpatch_job_t job;
+
+    job.sw = SCREENWIDTH;
+    job.sh = SCREENHEIGHT;
+    job.pal = pal_color;
+    job.use_tc = vid_truecolor;
+    job.ldx = dx;
+    job.ldy = dy;
+    job.ldxi = dxi;
+    job.ldyi = dyi;
+    job.use_trans = dp_translucent;
+    job.xlat = dp_translation;
+    job.patch = patch;
+
+    // Position patch (Crispy-Doom style offsets + widescreen).
+    y -= SHORT(patch->topoffset);
+    x -= SHORT(patch->leftoffset);
+    x += WIDESCREENDELTA;
+
+    // Left clipping in fixed-point column space.
+    fixed_t col = 0;
+    if (x < 0)
+    {
+        col += job.ldxi * ((-x * job.ldx) >> FRACBITS);
+        x = 0;
+    }
+
+    job.w = SHORT(patch->width);
+    job.y = y;
+    job.x0 = (x * job.ldx) >> FRACBITS;
+    job.col0 = col;
+    job.desttop0 = dest_screen
+                 + job.x0 * job.sh
+                 + ((y * job.ldy) >> FRACBITS);
+
+    int total = (int)(((job.w << FRACBITS) - col + job.ldxi - 1) / job.ldxi);
+    if (total < 0)
+        total = 0;
+
+    if (total > V_PATCH_PARALLEL_MIN)
+        I_ThreadsRunRange(total, V_PATCH_CHUNK, V_DrawPatchRange, &job);
+    else
+        V_DrawPatchRange(&job, 0, total);
+}
+
 
 // -----------------------------------------------------------------------------
 // V_BlendDarkRun

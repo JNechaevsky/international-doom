@@ -80,6 +80,13 @@ static boolean       pool_shutdown;
 
 static i_drawapply_t job_apply;
 
+// Parallel-for job state.
+
+static i_threadsrange_t range_fn;
+static void *range_data;
+static int range_chunk, range_count, range_tasks;
+static SDL_atomic_t next_task;
+
 
 // -----------------------------------------------------------------------------
 // I_ThreadsGrow
@@ -139,6 +146,31 @@ static void I_ThreadsTakeTiles (void)
 
 
 // -----------------------------------------------------------------------------
+// I_ThreadsTakeRange
+// Takes chunks of the parallel-for range until it is empty.
+// -----------------------------------------------------------------------------
+
+static void I_ThreadsTakeRange (void)
+{
+    for (;;)
+    {
+        const int t = SDL_AtomicAdd(&next_task, 1);
+
+        if (t >= range_tasks)
+            break;
+
+        const int start = t * range_chunk;
+        int end = start + range_chunk;
+
+        if (end > range_count)
+            end = range_count;
+
+        range_fn(range_data, start, end);
+    }
+}
+
+
+// -----------------------------------------------------------------------------
 // I_ThreadsWorker
 // -----------------------------------------------------------------------------
 
@@ -153,7 +185,10 @@ static int I_ThreadsWorker (void *unused)
         if (pool_shutdown)
             break;
 
-        I_ThreadsTakeTiles();
+        if (range_tasks > 0)
+            I_ThreadsTakeRange();
+        else
+            I_ThreadsTakeTiles();
 
         SDL_SemPost(done_sem);
     }
@@ -404,3 +439,60 @@ void I_ThreadsReplay (const i_drawapply_t apply)
     for (int i = 0; i < numtiles; ++i)
         tiles[i].count = 0;
 }
+
+
+// -----------------------------------------------------------------------------
+// I_ThreadsRunRange
+// Runs fn(userdata, start, end) over [0, count) in chunks, on the pool.
+// -----------------------------------------------------------------------------
+
+void I_ThreadsRunRange (const int count, const int chunk, i_threadsrange_t fn, void *userdata)
+{
+    if (count <= 0)
+        return;
+
+    const int threads = I_ThreadsDesiredThreads();
+
+    if (threads != numworkers + 1)
+    {
+        I_ThreadsStopWorkers();
+
+        if (threads > 1)
+            I_ThreadsStartWorkers(threads);
+    }
+
+    range_fn = fn;
+    range_data = userdata;
+    range_chunk = chunk;
+    range_count = count;
+    range_tasks = (count + chunk - 1) / chunk;
+
+    if (numworkers > 0)
+    {
+        SDL_AtomicSet(&next_task, 0);
+
+        for (int i = 0; i < numworkers; ++i)
+            SDL_SemPost(wake_sem);
+
+        I_ThreadsTakeRange();
+
+        for (int i = 0; i < numworkers; ++i)
+            SDL_SemWait(done_sem);
+    }
+    else
+    {
+        for (int t = 0; t < range_tasks; ++t)
+        {
+            int start = t * chunk;
+            int end = start + chunk;
+
+            if (end > count)
+                end = count;
+
+            fn(userdata, start, end);
+        }
+    }
+
+    range_tasks = 0;
+}
+

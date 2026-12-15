@@ -67,3 +67,6 @@ extern void I_ThreadsBegin (int width);
 extern void I_ThreadsAddColumn (const i_drawcmd_t *cmd);
 extern void I_ThreadsAddSpan (const i_drawcmd_t *cmd);
 extern void I_ThreadsReplay (i_drawapply_t apply);
+
+typedef void (*i_threadsrange_t)(void *userdata, int start, int end);
+extern void I_ThreadsRunRange (int count, int chunk, i_threadsrange_t fn, void *userdata);
