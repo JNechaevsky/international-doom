@@ -32,7 +32,7 @@
 // Columns per tile. Smaller tiles balance the load better, larger tiles
 // reduce the number of span pieces crossing a tile boundary.
 
-#define TILE_WIDTH  256
+#define TILE_WIDTH  64
 
 // Maximum number of rendering threads, the main thread included.
 
