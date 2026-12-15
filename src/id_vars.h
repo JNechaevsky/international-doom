@@ -56,6 +56,7 @@ extern int vid_banners;
 
 extern int vid_uncapped_fps;
 extern int vid_fpslimit;
+extern int vid_render_threads;
 extern int vid_vsync;
 extern int vid_showfps;
 extern int vid_gamma;

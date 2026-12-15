@@ -83,6 +83,7 @@ set(GAME_SOURCE_FILES
     net_netlib.c        net_netlib.h
     net_server.c        net_server.h
     net_structrw.c      net_structrw.h
+    i_threads.c        i_threads.h
     sha1.c              sha1.h
     memio.c             memio.h
     tables.c            tables.h

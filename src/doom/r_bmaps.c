@@ -400,7 +400,7 @@ static const byte light_sources[256] =
     1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0,
 };
 
-const byte *dc_brightmap = nobrightmap;
+R_TLS const byte *dc_brightmap = nobrightmap;
 
 // -----------------------------------------------------------------------------
 // [crispy] brightmaps for textures

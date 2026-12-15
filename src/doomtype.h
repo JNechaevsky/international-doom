@@ -144,5 +144,13 @@ typedef int64_t dpixel_t;
 
 #define arrlen(array) (sizeof(array) / sizeof(*array))
 
+// [PN] Thread local storage for the renderer globals, so that
+// column and span drawers can run in several threads at once.
+
+#if defined(_MSC_VER)
+#define R_TLS __declspec(thread)
+#else
+#define R_TLS __thread
 #endif
 
+#endif

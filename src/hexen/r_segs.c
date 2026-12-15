@@ -328,7 +328,7 @@ static void R_RenderSegLoop (void)
             dc_source = R_GetColumn(midtexture, texturecolumn);
             dc_texheight = textureheight[midtexture] >> FRACBITS;
             dc_brightmap = texturebrightmap[midtexture];
-            colfunc ();
+            R_QueueColumn ();
             ceilingclip[rw_x] = viewheight;
             floorclip[rw_x] = -1;
         }
@@ -349,7 +349,7 @@ static void R_RenderSegLoop (void)
                     dc_source = R_GetColumn(toptexture,texturecolumn);
                     dc_texheight = textureheight[toptexture]>>FRACBITS;
                     dc_brightmap = texturebrightmap[toptexture];
-                    colfunc ();
+                    R_QueueColumn ();
                     ceilingclip[rw_x] = mid;
                 }
                 else
@@ -380,7 +380,7 @@ static void R_RenderSegLoop (void)
                     dc_source = R_GetColumn(bottomtexture,texturecolumn);
                     dc_texheight = textureheight[bottomtexture]>>FRACBITS;
                     dc_brightmap = texturebrightmap[bottomtexture];
-                    colfunc ();
+                    R_QueueColumn ();
                     floorclip[rw_x] = mid;
                 }
                 else

@@ -644,17 +644,17 @@ void R_ClipVisSprite(vissprite_t * vis, int xl, int xh);
 //
 //=============================================================================
 
-extern lighttable_t *dc_colormap[2];
-extern int dc_x;
-extern int dc_yl;
-extern int dc_yh;
-extern fixed_t dc_iscale;
-extern fixed_t dc_texturemid;
-extern const byte *dc_source;         // first pixel in a column
+extern R_TLS lighttable_t *dc_colormap[2];
+extern R_TLS int dc_x;
+extern R_TLS int dc_yl;
+extern R_TLS int dc_yh;
+extern R_TLS fixed_t dc_iscale;
+extern R_TLS fixed_t dc_texturemid;
+extern R_TLS const byte *dc_source;         // first pixel in a column
 extern pixel_t *ylookup[MAXHEIGHT];
 extern int columnofs[MAXWIDTH];
-extern int dc_texheight; // [crispy]
-extern const byte *dc_brightmap;
+extern R_TLS int dc_texheight; // [crispy]
+extern R_TLS const byte *dc_brightmap;
 extern int sprite_shadow_alpha; // [PN] Cached alpha for sprite-only shadow pass.
 
 
@@ -664,24 +664,27 @@ void R_DrawTranslatedColumn(void);
 void R_DrawTranslatedColumnLow(void);
 //void  R_DrawTranslatedAltTLColumn(void);
 
-extern int ds_y;
-extern int ds_x1;
-extern int ds_x2;
-extern lighttable_t *ds_colormap;
-extern fixed_t ds_xfrac;
-extern fixed_t ds_yfrac;
-extern fixed_t ds_xstep;
-extern fixed_t ds_ystep;
-extern const byte *ds_source;         // start of a 64*64 tile image
+extern R_TLS int ds_y;
+extern R_TLS int ds_x1;
+extern R_TLS int ds_x2;
+extern R_TLS lighttable_t *ds_colormap;
+extern R_TLS fixed_t ds_xfrac;
+extern R_TLS fixed_t ds_yfrac;
+extern R_TLS fixed_t ds_xstep;
+extern R_TLS fixed_t ds_ystep;
+extern R_TLS const byte *ds_source;         // start of a 64*64 tile image
 
 extern byte *translationtables;
-extern const byte *dc_translation;
+extern R_TLS const byte *dc_translation;
 
 void R_DrawSpan(void);
 void R_DrawSpanLow(void);
 
 void R_InitBuffer(int width, int height);
 void R_InitTranslationTables(void);
+void R_QueueColumn (void);
+void R_QueueSpan (void);
+void R_DrawQueued (void);
 
 // -----------------------------------------------------------------------------
 // PO_MAN

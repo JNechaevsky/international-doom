@@ -228,7 +228,7 @@ static void R_MapPlane (int y, int x1, int x2)
     ds_x2 = x2;
 
     // High or low detail
-    spanfunc();
+    R_QueueSpan();
 }
 
 // -----------------------------------------------------------------------------
@@ -494,6 +494,10 @@ void R_DrawPlanes (void)
     {
         if (pl->picnum == skyflatnum)
         {                       // Sky flat
+            // [PN] The sky is drawn right here, so flush everything that was
+            // recorded before it to keep the drawing order intact.
+            R_DrawQueued();
+
             if (DoubleSky)
             {                   // Render 2 layers, sky 1 in front
                 skyTexture = texturetranslation[Sky1Texture];
