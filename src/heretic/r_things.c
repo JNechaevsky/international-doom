@@ -27,6 +27,7 @@
 #include "i_swap.h"
 #include "i_system.h"
 #include "r_local.h"
+#include "i_threads.h"
 #include "r_collight.h"
 #include "v_video.h" // [JN] translucency tables
 
@@ -814,6 +815,65 @@ inline static lighttable_t *const R_SpriteColumnColormap(const vissprite_t *cons
 //  mfloorclip and mceilingclip should also be set.
 // -----------------------------------------------------------------------------
 
+// -----------------------------------------------------------------------------
+// R_SpriteColumns
+//  [PN] Draws sprite columns [c0, c1) of one vissprite (thread-safe).
+// -----------------------------------------------------------------------------
+
+typedef struct
+{
+    const vissprite_t *vis;
+    const byte        *patch;
+    int                x1;
+    fixed_t            startfrac;
+    fixed_t            xiscale;
+    fixed_t            abs_xiscale;
+    lighttable_t      *base_colormap;
+    boolean            allow_light;
+    fixed_t            baseclip;
+    boolean            psprite;
+} rsprite_job_t;
+
+static void R_SpriteColumns (void *userdata, const int c0, const int c1)
+{
+    const rsprite_job_t *const job = (const rsprite_job_t *)userdata;
+    const vissprite_t *const vis = job->vis;
+    const patch_t *const ppatch = (const patch_t *)job->patch;
+    fixed_t frac = job->startfrac + (fixed_t)c0 * job->xiscale;
+
+    dc_iscale = job->abs_xiscale >> detailshift;
+    dc_texturemid = vis->texturemid;
+    spryscale = vis->scale;
+    sprtopscreen = centeryfrac - FixedMul(dc_texturemid, spryscale);
+
+    if (job->psprite)
+    {
+        dc_texturemid += FixedMul(((centery - viewheight / 2) << FRACBITS),
+                                  pspriteiscale >> detailshift);
+        sprtopscreen += (viewheight / 2 - centery) << FRACBITS;
+    }
+
+    dc_colormap[0] = vis->colormap[0];
+    dc_colormap[1] = vis->colormap[1];
+    dc_brightmap = vis->brightmap;
+
+    for (int i = c0; i < c1; i++)
+    {
+        dc_x = job->x1 + i;
+        const int texturecolumn = frac >> FRACBITS;
+
+        if (job->allow_light)
+            dc_colormap[0] = R_SpriteColumnColormap(vis, dc_x, job->base_colormap);
+
+        const column_t *const column = (const column_t *)((const byte *)ppatch
+                                     + LONG(ppatch->columnofs[texturecolumn]));
+
+        R_DrawMaskedColumn(column, job->baseclip);
+        frac += job->xiscale;
+    }
+}
+
+
 static void R_DrawVisSprite (const vissprite_t *const vis)
 {
     const patch_t *const patch = W_CacheLumpNum(vis->patch + firstspritelump, PU_CACHE);
@@ -984,8 +1044,28 @@ static void R_DrawVisSprite (const vissprite_t *const vis)
     dc_brightmap = vis->brightmap;
     colfunc = sprite_colfunc;
 
-    for (dc_x = vis->x1; dc_x <= vis->x2; dc_x++, frac += xiscale)
+    const int sprite_cols = vis->x2 - vis->x1 + 1;
+
+    if (sprite_colfunc == basecolfunc && !detailshift && sprite_cols >= 128)
     {
+        rsprite_job_t job;
+        job.vis = vis;
+        job.patch = (const byte *)patch;
+        job.x1 = vis->x1;
+        job.startfrac = frac;
+        job.xiscale = xiscale;
+        job.abs_xiscale = abs_xiscale;
+        job.base_colormap = base_colormap;
+        job.allow_light = allow_vis_sprite_light;
+        job.baseclip = baseclip;
+        job.psprite = vis->psprite;
+
+        I_ThreadsRunRange(sprite_cols, 32, R_SpriteColumns, &job);
+    }
+    else
+    {
+        for (dc_x = vis->x1; dc_x <= vis->x2; dc_x++, frac += xiscale)
+        {
         const int texturecolumn = frac >> FRACBITS;
 
 #ifdef RANGECHECK
@@ -1002,10 +1082,13 @@ static void R_DrawVisSprite (const vissprite_t *const vis)
                                      + LONG(patch->columnofs[texturecolumn]));
 
         R_DrawMaskedColumn(column, baseclip);
+        }
     }
 
     colfunc = basecolfunc;
 }
+
+
 
 // -----------------------------------------------------------------------------
 // R_ProjectSprite
