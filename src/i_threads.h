@@ -64,10 +64,10 @@ typedef struct
 // Column commands ignore the range and use their own parameters.
 typedef void (*i_drawapply_t)(const i_drawcmd_t *cmd, int x1, int x2);
 
-extern void I_ThreadsBegin (int width);
-extern void I_ThreadsAddColumn (const i_drawcmd_t *cmd);
-extern void I_ThreadsAddSpan (const i_drawcmd_t *cmd);
-extern void I_ThreadsReplay (i_drawapply_t apply);
+extern void I_ThreadsBegin (const int width);
+extern void I_ThreadsAddColumn (const i_drawcmd_t *const cmd);
+extern void I_ThreadsAddSpan (const i_drawcmd_t *const cmd);
+extern void I_ThreadsReplay (const i_drawapply_t apply);
 
 typedef void (*i_threadsrange_t)(void *userdata, int start, int end);
-extern void I_ThreadsRunRange (int count, int chunk, i_threadsrange_t fn, void *userdata);
+extern void I_ThreadsRunRange (const int count, const int chunk, i_threadsrange_t fn, void *userdata);
