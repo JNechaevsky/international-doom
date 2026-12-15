@@ -486,8 +486,8 @@ static vissprite_t *const R_NewVisSprite (void)
 int *mfloorclip;    // [crispy] 32-bit integer math
 int *mceilingclip;  // [crispy] 32-bit integer math
 
-fixed_t spryscale;
-int64_t sprtopscreen; // [crispy] 64-bit integer math
+R_TLS fixed_t spryscale;
+R_TLS int64_t sprtopscreen; // [crispy] 64-bit integer math
 static fixed_t sprbotscreen;
 
 // [PN] Cache projected post runs for repeated columns of magnified sprites.
@@ -499,20 +499,20 @@ typedef struct
 } sprun_t;
 
 #define SPRUN_MAX 256
-static sprun_t sprun[SPRUN_MAX];
-static int sprun_count = -1;         // -1: cold, -2: do not cache
-static const byte *sprun_col;
-static fixed_t sprun_scale;
-static fixed_t sprun_iscale;
-static fixed_t sprun_texmid;
-static int64_t sprun_top;
-static int sprun_baseclip = -2;
+static R_TLS sprun_t sprun[SPRUN_MAX];
+static R_TLS int sprun_count = -1;         // -1: cold, -2: do not cache
+static R_TLS const byte *sprun_col;
+static R_TLS fixed_t sprun_scale;
+static R_TLS fixed_t sprun_iscale;
+static R_TLS fixed_t sprun_texmid;
+static R_TLS int64_t sprun_top;
+static R_TLS int sprun_baseclip = -2;
 
 // [PN] Previous column state for exact opaque-column replication.
-static int sprun_prev_x = -2;
-static int sprun_prev_floor, sprun_prev_ceil;
-static lighttable_t *sprun_prev_cm0, *sprun_prev_cm1;
-static const byte *sprun_prev_bm;
+static R_TLS int sprun_prev_x = -2;
+static R_TLS int sprun_prev_floor, sprun_prev_ceil;
+static R_TLS lighttable_t *sprun_prev_cm0, *sprun_prev_cm1;
+static R_TLS const byte *sprun_prev_bm;
 
 static inline void R_RememberSprunColumn(int floor_clip, int ceiling_clip)
 {

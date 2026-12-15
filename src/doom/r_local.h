@@ -838,8 +838,8 @@ extern int screenheightarray[MAXWIDTH];  // [JN] 32-bit integer math
 extern int *mfloorclip;    // [JN] 32-bit integer math
 extern int *mceilingclip;  // [JN] 32-bit integer math
 
-extern fixed_t spryscale;
-extern int64_t sprtopscreen;
+extern R_TLS fixed_t spryscale;
+extern R_TLS int64_t sprtopscreen;
 
 extern fixed_t pspritescale;
 extern fixed_t pspriteiscale;
