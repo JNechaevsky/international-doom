@@ -194,7 +194,7 @@ static void R_MapPlane (int y, int x1, int x2)
     ds_x2 = x2;
 
     // High or low detail
-    spanfunc();
+    R_QueueSpan();
 }
 
 // -----------------------------------------------------------------------------
@@ -416,9 +416,7 @@ R_MakeSpans
 
 void R_DrawPlanes (void)
 {
-    int count;
-    fixed_t frac, fracstep;
-    int texture, heightmask; // [crispy]
+    int texture;
     static int prev_texture, skyheight; // [crispy]
     static int interpfactor; // [crispy]
 
@@ -470,7 +468,7 @@ void R_DrawPlanes (void)
                 // sky is allways drawn full bright
                 dc_colormap[0] = dc_colormap[1] = colormaps;
             }
-            dc_texheight = textureheight[texture]>>FRACBITS;
+            dc_texheight = skyheight;
 
             // [PN] Cylindrical sky projection.
             const fixed_t base_iscale = skyiscale;
@@ -491,126 +489,7 @@ void R_DrawPlanes (void)
                     dc_x = x;
                     dc_source = R_GetColumn(texture, angle);
 
-                    count = dc_yh - dc_yl;
-                    if (count < 0)
-                        return;
-
-#ifdef RANGECHECK
-                    if ((unsigned) dc_x >= SCREENWIDTH || dc_yl < 0
-                        || dc_yh >= SCREENHEIGHT)
-                        I_Error("R_DrawColumn: %i to %i at %i", dc_yl, dc_yh,
-                                dc_x);
-#endif
-
-                    fracstep = dc_iscale;
-                    frac = dc_texturemid + (dc_yl - centery) * fracstep;
-
-                    //
-                    // [JN] High detail.
-                    //
-                    if (!detailshift)
-                    {
-                    pixel_t *dest = ylookup[dc_yl] + columnofs[flipviewwidth[dc_x]];
-
-                    // not a power of 2 -- killough
-                    if (skyheight & (skyheight - 1))
-                    {
-                        heightmask = skyheight << FRACBITS;
-
-                        if (frac < 0)
-                            while ((frac += heightmask) < 0);
-                        else
-                            while (frac >= heightmask)
-                                frac -= heightmask;
-                        do
-                        {
-                            const byte source = dc_source[frac >> FRACBITS];
-
-                            *dest = dc_colormap[dc_brightmap[source]][source];
-                            dest++;
-
-                            if ((frac += fracstep) >= heightmask)
-                            {
-                                frac -= heightmask;
-                            }
-                        } while (count--);
-
-//                                      colfunc ();
-                    }
-                    // texture height is a power of 2 -- killough
-                    else
-                    {
-                        heightmask = skyheight - 1;
-
-                        do
-                        {
-                            const byte source = dc_source[(frac >> FRACBITS) & heightmask];
-
-                            *dest = dc_colormap[dc_brightmap[source]][source];
-                            dest++;
-                            frac += fracstep;
-                        } while (count--);
-                    }
-                    }
-                    //
-                    // [JN] Low detail.
-                    //
-                    else
-                    {
-                        const int dc_x_low = dc_x << 1;  // Blocky mode, need to multiply by 2.
-                        pixel_t *dest1 = ylookup[dc_yl] + columnofs[flipviewwidth[dc_x_low]];
-                        pixel_t *dest2 = ylookup[dc_yl] + columnofs[flipviewwidth[dc_x_low + 1]];
-                        pixel_t *dest3 = dest1;
-                        pixel_t *dest4 = dest2;
-
-                        // not a power of 2 -- killough
-                        if (skyheight & (skyheight - 1))
-                        {
-                            heightmask = skyheight << FRACBITS;
-                        
-                            if (frac < 0)
-                                while ((frac += heightmask) < 0);
-                            else
-                                while (frac >= heightmask)
-                                    frac -= heightmask;
-
-                            do
-                            {
-                                const byte source = dc_source[frac>>FRACBITS];
-
-                                *dest4 = *dest3 = *dest2 = *dest1 = dc_colormap[dc_brightmap[source]][source];
-                                dest1++;
-                                dest2++;
-                                dest3++;
-                                dest4++;
-
-                                if ((frac += fracstep) >= heightmask)
-                                {
-                                    frac -= heightmask;
-                                }
-                            } while (count--);
-                        }
-                        // texture height is a power of 2 -- killough
-                        else
-                        {
-                            heightmask = skyheight - 1;
-
-                            do 
-                            {
-                                // [crispy] brightmaps
-                                const byte source = dc_source[(frac >> FRACBITS) & heightmask];
-
-                                *dest4 = *dest3 = *dest2 = *dest1 = dc_colormap[dc_brightmap[source]][source];
-                                dest1++;
-                                dest2++;
-                                dest3++;
-                                dest4++;
-
-                                frac += fracstep; 
-
-                            } while (count--);
-                        }
-                    }
+                    R_QueueColumn ();
                 }
             }
         }

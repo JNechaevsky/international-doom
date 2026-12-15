@@ -308,7 +308,7 @@ static const byte blueonly[256] =
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
 
-const byte *dc_brightmap = nobrightmap;
+R_TLS const byte *dc_brightmap = nobrightmap;
 
 // [crispy] brightmaps for textures
 

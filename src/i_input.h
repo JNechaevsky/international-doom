@@ -47,7 +47,7 @@ int I_MouseStrafeDivisor(void);
 void I_BindInputVariables(void);
 void I_ReadMouse(void);
 void I_ReadMouseUncapped(void); // [crispy]
-angle_t I_SmoothViewAngle(angle_t target); // [PN]
+angle_t I_SmoothViewAngle(const angle_t target); // [PN]
 
 // I_StartTextInput begins text input, activating the on-screen keyboard
 // (if one is used). The caller indicates that any entered text will be

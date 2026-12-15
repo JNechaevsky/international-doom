@@ -600,35 +600,38 @@ extern void R_InitBuffer (int width, int height);
 extern void R_InitTranslationTables (void);
 extern void R_SetFuzzPosDraw (void);
 extern void R_SetFuzzPosTic (void);
+extern void R_QueueColumn (void);
+extern void R_QueueSpan (void);
+extern void R_DrawQueued (void);
 
-extern const byte *dc_source;
-extern const byte *ds_source;		
-extern const byte *dc_translation;
+extern R_TLS const byte *dc_source;
+extern R_TLS const byte *ds_source;
+extern R_TLS const byte *dc_translation;
 extern byte *translationtables;
 
-extern int dc_x;
-extern int dc_yl;
-extern int dc_yh;
-extern int ds_y;
-extern int ds_x1;
-extern int ds_x2;
+extern R_TLS int dc_x;
+extern R_TLS int dc_yl;
+extern R_TLS int dc_yh;
+extern R_TLS int ds_y;
+extern R_TLS int ds_x1;
+extern R_TLS int ds_x2;
 
-extern fixed_t dc_iscale;
-extern fixed_t dc_texturemid;
-extern int     dc_texheight;
-extern fixed_t ds_xfrac;
-extern fixed_t ds_yfrac;
-extern fixed_t ds_xstep;
-extern fixed_t ds_ystep;
+extern R_TLS fixed_t dc_iscale;
+extern R_TLS fixed_t dc_texturemid;
+extern R_TLS int     dc_texheight;
+extern R_TLS fixed_t ds_xfrac;
+extern R_TLS fixed_t ds_yfrac;
+extern R_TLS fixed_t ds_xstep;
+extern R_TLS fixed_t ds_ystep;
 
-extern lighttable_t *dc_colormap[2];
-extern lighttable_t *ds_colormap[2];
+extern R_TLS lighttable_t *dc_colormap[2];
+extern R_TLS lighttable_t *ds_colormap[2];
 
 extern pixel_t *ylookup[MAXHEIGHT];
 extern int columnofs[MAXWIDTH];
 
-extern const byte *dc_brightmap;
-extern const byte *ds_brightmap;
+extern R_TLS const byte *dc_brightmap;
+extern R_TLS const byte *ds_brightmap;
 
 // -----------------------------------------------------------------------------
 // R_MAIN
@@ -824,6 +827,7 @@ extern void R_NearbySprites (void);
 extern void R_ClearSprites (void);
 extern void R_DrawMasked (void);
 extern void R_DrawMaskedColumn (const column_t *const column);
+extern void R_ResetSprunState (void);
 extern void R_DrawSprites (void);
 extern void R_InitSprites (const char **namelist);
 
@@ -835,8 +839,8 @@ extern int screenheightarray[MAXWIDTH];  // [JN] 32-bit integer math
 extern int *mfloorclip;    // [JN] 32-bit integer math
 extern int *mceilingclip;  // [JN] 32-bit integer math
 
-extern fixed_t spryscale;
-extern int64_t sprtopscreen;
+extern R_TLS fixed_t spryscale;
+extern R_TLS int64_t sprtopscreen;
 
 extern fixed_t pspritescale;
 extern fixed_t pspriteiscale;

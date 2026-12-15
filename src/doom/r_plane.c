@@ -237,7 +237,7 @@ static void R_MapPlane (int y, int x1, int x2)
     ds_x2 = x2;
 
     // High or low detail
-    spanfunc();
+    R_QueueSpan();
 }
 
 // -----------------------------------------------------------------------------
@@ -530,7 +530,7 @@ void R_DrawPlanes (void)
                                         linearskyangle[x] : xtoviewangle[x]))^flip)>>ANGLETOSKYSHIFT;
                     dc_x = x;
                     dc_source = R_GetColumn(texture, angle);
-                    colfunc ();
+                    R_QueueColumn ();
                 }
             }
         }

@@ -25,6 +25,7 @@
 
 #include "id_vars.h"
 #include "id_func.h"
+#include "i_threads.h"
 
 
 // Fineangles in the SCREENWIDTH wide window.
@@ -937,6 +938,9 @@ void R_RenderPlayerView (player_t *player)
     // Start frame
     R_SetupFrame(player);
 
+    // [PN] Start recording this frame's draw commands.
+    I_ThreadsBegin(viewwidth);
+
     // [JN] Fill view buffer with black color to prevent
     // overbrighting from post-processing effects and 
     // forcefully update status bar if any effect is active.
@@ -960,6 +964,7 @@ void R_RenderPlayerView (player_t *player)
     if (automapactive && !automap_overlay)
     {
         R_RenderBSPNode(numnodes - 1);
+        R_DrawQueued();
         return;
     }
 
@@ -980,6 +985,9 @@ void R_RenderPlayerView (player_t *player)
     NetUpdate();
 
     R_DrawPlanes();
+
+    // [PN] Fill in the columns and spans recorded by the passes above.
+    R_DrawQueued();
 
     // Check for new console commands.
     NetUpdate();

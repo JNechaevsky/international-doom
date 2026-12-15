@@ -18,6 +18,7 @@
 
 
 #include "i_system.h"
+#include "i_threads.h"
 #include "h2def.h"
 #include "r_local.h"
 #include "r_collight.h"
@@ -122,50 +123,32 @@ int *maskedtexturecol;      // [JN] 32-bit integer math
 // R_RenderMaskedSegRange
 // -----------------------------------------------------------------------------
 
-void R_RenderMaskedSegRange (const drawseg_t *const ds, int x1, int x2)
+// -----------------------------------------------------------------------------
+// R_MaskedSegColumns
+//  [PN] Draws masked mid-texture columns [c0, c1) of one drawseg (thread-safe).
+// -----------------------------------------------------------------------------
+
+typedef struct
 {
-    // Calculate light table.
-    // Use different light tables
-    //   for horizontal / vertical / diagonal. Diagonal?
-    // OPTIMIZE: get rid of LIGHTSEGSHIFT globally
-    curline = ds->curline;
-    frontsector = curline->frontsector;
-    backsector = curline->backsector;
-    const int texnum = texturetranslation[curline->sidedef->midtexture];
+    const drawseg_t *ds;
+    int      texnum;
+    int      x1;
+    int64_t  scale0;
+    int64_t  scalestep;
+    fixed_t  texturemid;
+} rmasked_job_t;
 
-    // [crispy] smooth diminishing lighting
-    const int lightnum = (frontsector->lightlevel >> LIGHTSEGSHIFT)
-                       + (extralight * LIGHTBRIGHT);
+static void R_MaskedSegColumns (void *userdata, const int c0, const int c1)
+{
+    R_ResetSprunState();
+    const rmasked_job_t *const job = (const rmasked_job_t *)userdata;
+    const int texnum = job->texnum;
+    int64_t scale = job->scale0 + (int64_t)c0 * job->scalestep;
 
-    walllights = scalelight[BETWEEN(0, LIGHTLEVELS-1, lightnum)];
+    dc_texturemid = job->texturemid;
+    dc_x = job->x1 + c0;
 
-    maskedtexturecol = ds->maskedtexturecol;
-    int64_t scale = R_ToWallScale(ds->scale1) + (x1 - ds->x1) * ds->scalestep;
-
-    mfloorclip = ds->sprbottomclip;
-    mceilingclip = ds->sprtopclip;
-
-    // find positioning
-    if (curline->linedef->flags & ML_DONTPEGBOTTOM)
-    {
-        dc_texturemid = frontsector->interpfloorheight > backsector->interpfloorheight
-                      ? frontsector->interpfloorheight : backsector->interpfloorheight;
-        dc_texturemid = dc_texturemid + textureheight[texnum] - viewz;
-    }
-    else
-    {
-        dc_texturemid = frontsector->interpceilingheight < backsector->interpceilingheight
-                      ? frontsector->interpceilingheight : backsector->interpceilingheight;
-        dc_texturemid = dc_texturemid - viewz;
-    }
-
-    dc_texturemid += curline->sidedef->rowoffset;
-
-    if (fixedcolormap)
-        dc_colormap[0] = dc_colormap[1] = fixedcolormap;
-
-    // draw the columns
-    for (dc_x = x1 ; dc_x <= x2 ; dc_x++, scale += ds->scalestep)
+    for (int i = c0; i < c1; i++, dc_x++, scale += job->scalestep)
     {
         // calculate lighting
         if (maskedtexturecol[dc_x] != INT_MAX)  // [JN] 32-bit integer math
@@ -219,6 +202,65 @@ void R_RenderMaskedSegRange (const drawseg_t *const ds, int x1, int x2)
             maskedtexturecol[dc_x] = INT_MAX;  // [JN] 32-bit integer math
         }
     }
+}
+
+
+void R_RenderMaskedSegRange (const drawseg_t *const ds, int x1, int x2)
+{
+    // Calculate light table.
+    // Use different light tables
+    //   for horizontal / vertical / diagonal. Diagonal?
+    // OPTIMIZE: get rid of LIGHTSEGSHIFT globally
+    curline = ds->curline;
+    frontsector = curline->frontsector;
+    backsector = curline->backsector;
+    const int texnum = texturetranslation[curline->sidedef->midtexture];
+
+    // [crispy] smooth diminishing lighting
+    const int lightnum = (frontsector->lightlevel >> LIGHTSEGSHIFT)
+                       + (extralight * LIGHTBRIGHT);
+
+    walllights = scalelight[BETWEEN(0, LIGHTLEVELS-1, lightnum)];
+
+    maskedtexturecol = ds->maskedtexturecol;
+    int64_t scale = R_ToWallScale(ds->scale1) + (x1 - ds->x1) * ds->scalestep;
+
+    mfloorclip = ds->sprbottomclip;
+    mceilingclip = ds->sprtopclip;
+
+    // find positioning
+    if (curline->linedef->flags & ML_DONTPEGBOTTOM)
+    {
+        dc_texturemid = frontsector->interpfloorheight > backsector->interpfloorheight
+                      ? frontsector->interpfloorheight : backsector->interpfloorheight;
+        dc_texturemid = dc_texturemid + textureheight[texnum] - viewz;
+    }
+    else
+    {
+        dc_texturemid = frontsector->interpceilingheight < backsector->interpceilingheight
+                      ? frontsector->interpceilingheight : backsector->interpceilingheight;
+        dc_texturemid = dc_texturemid - viewz;
+    }
+
+    dc_texturemid += curline->sidedef->rowoffset;
+
+    if (fixedcolormap)
+        dc_colormap[0] = dc_colormap[1] = fixedcolormap;
+
+    // draw the columns
+    rmasked_job_t job;
+    job.ds = ds;
+    job.texnum = texnum;
+    job.x1 = x1;
+    job.scale0 = scale;
+    job.scalestep = ds->scalestep;
+    job.texturemid = dc_texturemid;
+
+    if (x2 - x1 + 1 >= 128)
+        I_ThreadsRunRange(x2 - x1 + 1, 32, R_MaskedSegColumns, &job);
+    else
+        R_MaskedSegColumns(&job, 0, x2 - x1 + 1);
+
 }
 
 // -----------------------------------------------------------------------------
@@ -328,7 +370,7 @@ static void R_RenderSegLoop (void)
             dc_source = R_GetColumn(midtexture, texturecolumn);
             dc_texheight = textureheight[midtexture] >> FRACBITS;
             dc_brightmap = texturebrightmap[midtexture];
-            colfunc ();
+            R_QueueColumn ();
             ceilingclip[rw_x] = viewheight;
             floorclip[rw_x] = -1;
         }
@@ -349,7 +391,7 @@ static void R_RenderSegLoop (void)
                     dc_source = R_GetColumn(toptexture,texturecolumn);
                     dc_texheight = textureheight[toptexture]>>FRACBITS;
                     dc_brightmap = texturebrightmap[toptexture];
-                    colfunc ();
+                    R_QueueColumn ();
                     ceilingclip[rw_x] = mid;
                 }
                 else
@@ -380,7 +422,7 @@ static void R_RenderSegLoop (void)
                     dc_source = R_GetColumn(bottomtexture,texturecolumn);
                     dc_texheight = textureheight[bottomtexture]>>FRACBITS;
                     dc_brightmap = texturebrightmap[bottomtexture];
-                    colfunc ();
+                    R_QueueColumn ();
                     floorclip[rw_x] = mid;
                 }
                 else

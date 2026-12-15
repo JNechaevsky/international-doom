@@ -24,6 +24,7 @@
 #include "r_local.h"
 #include "v_video.h"
 #include "v_trans.h" // [crispy] blending functions
+#include "i_threads.h"
 
 /*
 
@@ -51,16 +52,16 @@ static pixel_t *background_buffer = NULL;
 ==================
 */
 
-lighttable_t *dc_colormap[2]; // [crispy] brightmaps
-int dc_x;
-int dc_yl;
-int dc_yh;
-int dc_texheight; // [crispy] Tutti-Frutti fix
+R_TLS lighttable_t *dc_colormap[2]; // [crispy] brightmaps
+R_TLS int dc_x;
+R_TLS int dc_yl;
+R_TLS int dc_yh;
+R_TLS int dc_texheight; // [crispy] Tutti-Frutti fix
 
-fixed_t dc_iscale;
-fixed_t dc_texturemid;
-const byte *dc_source; // first pixel in a column (possibly virtual)
-const byte *dc_translation;
+R_TLS fixed_t dc_iscale;
+R_TLS fixed_t dc_texturemid;
+R_TLS const byte *dc_source; // first pixel in a column (possibly virtual)
+R_TLS const byte *dc_translation;
 byte *translationtables;
 
 // -----------------------------------------------------------------------------
@@ -421,16 +422,16 @@ void R_InitTranslationTables(void)
 //  and the inner loop has to step in texture space u and v.
 //
 
-int ds_y;
-int ds_x1;
-int ds_x2;
-lighttable_t *ds_colormap;
-fixed_t ds_xfrac;
-fixed_t ds_yfrac;
-fixed_t ds_xstep;
-fixed_t ds_ystep;
+R_TLS int ds_y;
+R_TLS int ds_x1;
+R_TLS int ds_x2;
+R_TLS lighttable_t *ds_colormap;
+R_TLS fixed_t ds_xfrac;
+R_TLS fixed_t ds_yfrac;
+R_TLS fixed_t ds_xstep;
+R_TLS fixed_t ds_ystep;
 
-const byte *ds_source; // start of a 64*64 tile image
+R_TLS const byte *ds_source; // start of a 64*64 tile image
 
 // -----------------------------------------------------------------------------
 // R_DrawSpan
@@ -778,4 +779,103 @@ void R_DrawViewBorder(void)
         R_VideoErase(0, top, side, avail - top);
         R_VideoErase(SCREENWIDTH - side, top, side, avail - top);
     }
+}
+
+// -----------------------------------------------------------------------------
+// Threaded rasterization
+// [PN] The wall, sky and plane passes call these instead of the column and span
+// drawers. Everything the drawers need is captured here, the actual pixels
+// are filled by R_DrawQueued(), in parallel when Render Threads is set.
+// -----------------------------------------------------------------------------
+
+void R_QueueColumn (void)
+{
+    i_drawcmd_t cmd;
+
+    cmd.func = colfunc;
+    cmd.kind = I_DRAW_COLUMN;
+    cmd.x1 = dc_x;
+    cmd.x2 = dc_yh;
+    cmd.y = dc_yl;
+    cmd.source = dc_source;
+    cmd.colormap0 = dc_colormap[0];
+    cmd.colormap1 = dc_colormap[1];
+    cmd.brightmap = dc_brightmap;
+    cmd.translation = dc_translation;
+    cmd.iscale = dc_iscale;
+    cmd.texturemid = dc_texturemid;
+    cmd.texheight = dc_texheight;
+    cmd.xfrac = cmd.yfrac = cmd.xstep = cmd.ystep = 0;
+
+    I_ThreadsAddColumn(&cmd);
+}
+
+void R_QueueSpan (void)
+{
+    i_drawcmd_t cmd;
+
+    cmd.func = spanfunc;
+    cmd.kind = I_DRAW_SPAN;
+    cmd.x1 = ds_x1;
+    cmd.x2 = ds_x2;
+    cmd.y = ds_y;
+    cmd.source = ds_source;
+    cmd.colormap0 = ds_colormap;
+    cmd.colormap1 = NULL;
+    cmd.brightmap = NULL;
+    cmd.translation = NULL;
+    cmd.iscale = cmd.texturemid = 0;
+    cmd.texheight = 0;
+    cmd.xfrac = ds_xfrac;
+    cmd.yfrac = ds_yfrac;
+    cmd.xstep = ds_xstep;
+    cmd.ystep = ds_ystep;
+
+    I_ThreadsAddSpan(&cmd);
+}
+
+// -----------------------------------------------------------------------------
+// R_ApplyQueued
+//  [PN] Runs one recorded command in the current thread.
+// -----------------------------------------------------------------------------
+
+static void R_ApplyQueued (const i_drawcmd_t *const cmd, const int x1, const int x2)
+{
+    if (cmd->kind == I_DRAW_COLUMN)
+    {
+        dc_x = cmd->x1;
+        dc_yl = cmd->y;
+        dc_yh = cmd->x2;
+        dc_source = cmd->source;
+        dc_colormap[0] = (lighttable_t *)cmd->colormap0;
+        dc_colormap[1] = (lighttable_t *)cmd->colormap1;
+        dc_brightmap = cmd->brightmap;
+        dc_translation = cmd->translation;
+        dc_iscale = cmd->iscale;
+        dc_texturemid = cmd->texturemid;
+        dc_texheight = cmd->texheight;
+
+        cmd->func();
+    }
+    else
+    {
+        const int dx = x1 - cmd->x1;
+
+        ds_x1 = x1;
+        ds_x2 = x2;
+        ds_y = cmd->y;
+        ds_source = cmd->source;
+        ds_colormap = (lighttable_t *)cmd->colormap0;
+        ds_xstep = cmd->xstep;
+        ds_ystep = cmd->ystep;
+        ds_xfrac = cmd->xfrac + (fixed_t)((int64_t)dx * cmd->xstep);
+        ds_yfrac = cmd->yfrac + (fixed_t)((int64_t)dx * cmd->ystep);
+
+        cmd->func();
+    }
+}
+
+void R_DrawQueued (void)
+{
+    I_ThreadsReplay(R_ApplyQueued);
 }
