@@ -140,6 +140,7 @@ typedef struct
 
 static void R_MaskedSegColumns (void *userdata, const int c0, const int c1)
 {
+    R_ResetSprunState();
     const rmasked_job_t *const job = (const rmasked_job_t *)userdata;
     const int texnum = job->texnum;
     int64_t scale = job->scale0 + (int64_t)c0 * job->scalestep;

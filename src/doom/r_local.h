@@ -827,6 +827,7 @@ extern void R_NearbySprites (void);
 extern void R_ClearSprites (void);
 extern void R_DrawMasked (void);
 extern void R_DrawMaskedColumn (const column_t *const column);
+extern void R_ResetSprunState (void);
 extern void R_DrawSprites (void);
 extern void R_InitSprites (const char **namelist);
 

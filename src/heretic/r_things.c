@@ -834,8 +834,23 @@ typedef struct
     boolean            psprite;
 } rsprite_job_t;
 
+// -----------------------------------------------------------------------------
+// R_ResetSprunState
+//  [PN] A worker range must not reuse sprun state left from another column
+//  range: its first column is always drawn from scratch.
+// -----------------------------------------------------------------------------
+
+void R_ResetSprunState (void)
+{
+    sprun_count = -1;
+    sprun_col = NULL;
+    sprun_prev_x = -2;
+}
+
+
 static void R_SpriteColumns (void *userdata, const int c0, const int c1)
 {
+    R_ResetSprunState();
     const rsprite_job_t *const job = (const rsprite_job_t *)userdata;
     const vissprite_t *const vis = job->vis;
     const patch_t *const ppatch = (const patch_t *)job->patch;
