@@ -252,7 +252,6 @@ void R_RenderMaskedSegRange (const drawseg_t *const ds, int x1, int x2)
         colfunc = tlcolfunc;
 
     // draw the columns
-    // draw the columns
     rmasked_job_t job;
     job.ds = ds;
     job.texnum = texnum;

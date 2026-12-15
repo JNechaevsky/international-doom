@@ -13,10 +13,11 @@
 // GNU General Public License for more details.
 //
 // DESCRIPTION:
-//  Threaded rasterization of the software renderer: the wall, sky and plane
-//  passes only record their per-column and per-span parameters, the pixels
-//  are filled afterwards, column tile by column tile, in parallel on SDL
-//  threads.
+//  Threaded rasterization of the software renderer. The wall, sky and plane
+//  passes only record their per-column and per-span parameters; the pixels
+//  are filled afterwards, column tile by column tile, on SDL threads.
+//  The same pool also runs masked mid-texture and sprite columns and wide
+//  2D patches, split into column ranges with I_ThreadsRunRange().
 //
 
 #include <stdlib.h>
@@ -250,15 +251,12 @@ static void I_ThreadsStopWorkers (void)
 
 // -----------------------------------------------------------------------------
 // I_ThreadsDesiredThreads
-// 0 means automatic: one thread per CPU core, capped, main thread included.
+// One thread per CPU core, capped, main thread included.
 // -----------------------------------------------------------------------------
 
 static int I_ThreadsDesiredThreads (void)
 {
-    int threads = vid_render_threads;
-
-    if (threads <= 0)
-        threads = SDL_GetCPUCount();
+    int threads = SDL_GetCPUCount();
 
     if (threads < 1)
         threads = 1;

@@ -13,10 +13,11 @@
 // GNU General Public License for more details.
 //
 // DESCRIPTION:
-//  Threaded rasterization of the software renderer: the wall, sky and plane
-//  passes only record their per-column and per-span parameters, the pixels
-//  are filled afterwards, column tile by column tile, in parallel on SDL
-//  threads.
+//  Threaded rasterization of the software renderer. The wall, sky and plane
+//  passes only record their per-column and per-span parameters; the pixels
+//  are filled afterwards, column tile by column tile, on SDL threads.
+//  The same pool also runs masked mid-texture and sprite columns and wide
+//  2D patches, split into column ranges with I_ThreadsRunRange().
 //
 
 #pragma once
@@ -26,7 +27,7 @@
 
 // A recorded draw operation.
 //  Column command: x1 is the screen column, y..x2 the vertical range.
-//  Span command:   y is the screen row, x1..x2 the horizontal range.
+//  Span command:    y is the screen row, x1..x2 the horizontal range.
 
 typedef enum
 {

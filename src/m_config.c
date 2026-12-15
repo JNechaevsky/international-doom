@@ -241,7 +241,6 @@ static default_t	doom_defaults_list[] =
     CONFIG_VARIABLE_INT(vid_widescreen),
     CONFIG_VARIABLE_INT(vid_uncapped_fps),
     CONFIG_VARIABLE_INT(vid_fpslimit),
-    CONFIG_VARIABLE_INT(vid_render_threads),
     CONFIG_VARIABLE_INT(vid_vsync),
     CONFIG_VARIABLE_INT(vid_showfps),
     CONFIG_VARIABLE_INT(vid_smooth_scaling),

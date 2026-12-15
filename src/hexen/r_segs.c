@@ -247,7 +247,6 @@ void R_RenderMaskedSegRange (const drawseg_t *const ds, int x1, int x2)
         dc_colormap[0] = dc_colormap[1] = fixedcolormap;
 
     // draw the columns
-    // draw the columns
     rmasked_job_t job;
     job.ds = ds;
     job.texnum = texnum;

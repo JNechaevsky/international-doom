@@ -57,6 +57,7 @@ set(GAME_SOURCE_FILES
     i_sdlmusic.c
     i_sdlsound.c
     i_sound.c           i_sound.h
+    i_threads.c         i_threads.h
     i_timer.c           i_timer.h
     i_truecolor.c       i_truecolor.h
     i_video.c           i_video.h
@@ -83,7 +84,6 @@ set(GAME_SOURCE_FILES
     net_netlib.c        net_netlib.h
     net_server.c        net_server.h
     net_structrw.c      net_structrw.h
-    i_threads.c        i_threads.h
     sha1.c              sha1.h
     memio.c             memio.h
     tables.c            tables.h

@@ -54,7 +54,6 @@ int vid_resolution = 2;
 int vid_widescreen = 0;
 int vid_uncapped_fps = 0;
 int vid_fpslimit = 0;
-int vid_render_threads = 0;
 int vid_vsync = 1;
 int vid_showfps = 0;
 int vid_smooth_scaling = 0;
@@ -291,7 +290,6 @@ void ID_BindVariables (GameMission_t mission)
     M_BindIntVariable("vid_widescreen",                 &vid_widescreen);
     M_BindIntVariable("vid_uncapped_fps",               &vid_uncapped_fps);
     M_BindIntVariable("vid_fpslimit",                   &vid_fpslimit);
-    M_BindIntVariable("vid_render_threads",             &vid_render_threads);
     M_BindIntVariable("vid_vsync",                      &vid_vsync);
     M_BindIntVariable("vid_showfps",                    &vid_showfps);
     M_BindIntVariable("vid_smooth_scaling",             &vid_smooth_scaling);

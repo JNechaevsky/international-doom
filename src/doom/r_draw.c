@@ -1490,7 +1490,7 @@ void R_DrawViewBorder (void)
 
 // -----------------------------------------------------------------------------
 // Threaded rasterization
-// The wall, sky and plane passes call these instead of the column and span
+// [PN] The wall, sky and plane passes call these instead of the column and span
 // drawers. Everything the drawers need is captured here, the actual pixels
 // are filled by R_DrawQueued(), in parallel when Render Threads is set.
 // -----------------------------------------------------------------------------
@@ -1543,7 +1543,7 @@ void R_QueueSpan (void)
 
 // -----------------------------------------------------------------------------
 // R_ApplyQueued
-// Runs one recorded command in the current thread.
+//  [PN] Runs one recorded command in the current thread.
 // -----------------------------------------------------------------------------
 
 static void R_ApplyQueued (const i_drawcmd_t *const cmd, const int x1, const int x2)
