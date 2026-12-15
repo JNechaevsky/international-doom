@@ -949,7 +949,15 @@ void V_DrawPatchFullScreen(patch_t *patch, boolean flipped)
     // [crispy] fill pillarboxes in widescreen mode
     if (SCREENWIDTH != NONWIDEWIDTH)
     {
-        V_DrawFilledBox(0, 0, SCREENWIDTH, SCREENHEIGHT, black);
+        // [PN] Only the areas the patch does not cover: filling the whole
+        // screen first costs a full-screen memset on every title screen frame.
+        const int left = ((x + WIDESCREENDELTA) * dx) >> FRACBITS;
+        const int right = ((x + WIDESCREENDELTA + SHORT(patch->width)) * dx) >> FRACBITS;
+
+        if (left > 0)
+            V_DrawFilledBox(0, 0, left, SCREENHEIGHT, black);
+        if (right < SCREENWIDTH)
+            V_DrawFilledBox(right, 0, SCREENWIDTH - right, SCREENHEIGHT, black);
     }
 
     if (flipped)
