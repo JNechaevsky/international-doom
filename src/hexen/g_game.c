@@ -1232,6 +1232,7 @@ void G_DoLoadLevel(void)
     joyxmove = joyymove = joystrafemove = joylook = 0;
     mousex = mousey = 0;
     memset(&localview, 0, sizeof(localview)); // [crispy]
+    I_ResetSmoothViewAngle();
     memset(&carry, 0, sizeof(carry)); // [crispy]
     memset(&prevcarry, 0, sizeof(prevcarry)); // [crispy]
     memset(&basecmd, 0, sizeof(basecmd)); // [crispy]

@@ -518,61 +518,72 @@ void I_ReadMouseUncapped(void)
 //  time constant: small lag, but even motion.
 // -----------------------------------------------------------------------------
 
+// [PN] Frame-rate view smoothing state. Kept at file scope so a level load
+// can reset it: the view angle jumps to the new level's start angle, and a
+// stale target/lag would make the camera visibly spin from the old angle.
+static angle_t  smooth_last_target;
+static double   smooth_lag;
+static boolean  smooth_valid;
+static uint64_t smooth_lastus;
+
+void I_ResetSmoothViewAngle (void)
+{
+    smooth_last_target = 0;
+    smooth_lag = 0.0;
+    smooth_valid = false;
+    smooth_lastus = 0;
+}
+
 angle_t I_SmoothViewAngle (const angle_t target)
 {
-    static angle_t last_target;
-    static double  lag;
-    static boolean valid;
-    static uint64_t lastus;
-
     // How much the target moved since the previous frame. Small by design, so
     // the angle arithmetic stays far away from the wrap point.
-    const int step = (int) (target - last_target);
+    const int step = (int) (target - smooth_last_target);
 
-    if (!valid)
+    if (!smooth_valid)
     {
-        valid = true;
-        last_target = target;
-        lastus = I_GetTimeUS();
+        smooth_valid = true;
+        smooth_last_target = target;
+        smooth_lastus = I_GetTimeUS();
 
         return target;
     }
 
-    if (step > ANG90 || step < -ANG90)
+    if (step >= ANG90 || step <= -ANG90)
     {
-        last_target = target;
-        lastus = I_GetTimeUS();
-        lag = 0.0;
+        smooth_last_target = target;
+        smooth_lastus = I_GetTimeUS();
+        smooth_lag = 0.0;
 
         return target;
     }
 
-    last_target = target;
+    smooth_last_target = target;
 
     const uint64_t now = I_GetTimeUS();
-    const double dt = (double) (now - lastus) / 1000.0;
+    const double dt = (double) (now - smooth_lastus) / 1000.0;
 
-    lastus = now;
+    smooth_lastus = now;
 
     // A long gap means a pause or a menu: snap, do not chase.
     if (dt <= 0.0 || dt >= 100.0)
     {
-        lag = 0.0;
+        smooth_lag = 0.0;
 
         return target;
     }
 
-    lag = lag * exp(-dt / VIEW_SMOOTH_MS) + (double) step;
+    smooth_lag = smooth_lag * exp(-dt / VIEW_SMOOTH_MS) + (double) step;
 
     // Safety net: never let the view trail by a significant angle.
-    if (lag > 1073741824.0 || lag < -1073741824.0)
+    if (smooth_lag >= 1073741824.0 || smooth_lag <= -1073741824.0)
     {
-        lag = 0.0;
+        smooth_lag = 0.0;
 
         return target;
     }
 
-    return target - (angle_t) (int) lag;
+    return target - (angle_t) (int) smooth_lag;
 }
 
 // Bind all variables controlling input options.
