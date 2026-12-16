@@ -21,6 +21,38 @@
 #include "d_loop.h"
 #include "m_random.h"
 #include "v_postproc.h"
+#include "i_threads.h"
+
+// -----------------------------------------------------------------------------
+// Threaded post-processing helpers
+//  [PN] Most of the effects rasterise into the transposed frame buffer with
+//  per-pixel independent loops, so the pixel ranges are spread over the pool.
+// -----------------------------------------------------------------------------
+
+#define PP_CHUNK 65536
+
+typedef struct
+{
+    Uint32       *dst;
+    const Uint32 *src;
+} pp_copy_t;
+
+static void V_PProc_CopyRange (void *userdata, const int start, const int end)
+{
+    const pp_copy_t *const job = (const pp_copy_t *)userdata;
+
+    memcpy(job->dst + start, job->src + start,
+           (size_t) (end - start) * sizeof(*job->dst));
+}
+
+static void V_PProc_Copy (Uint32 *const dst, const Uint32 *const src, const int count)
+{
+    pp_copy_t job = { dst, src };
+
+    I_ThreadsRunRange(count, PP_CHUNK * 4, V_PProc_CopyRange, &job);
+}
+
+
 
 
 // -----------------------------------------------------------------------------
@@ -109,24 +141,21 @@ void V_PProc_HomShimmer (int x, int y, int w, int h)
 //  smoothing.
 // -----------------------------------------------------------------------------
 
-void V_PProc_SupersampledSmoothing (boolean st_background_on, int st_height)
+typedef struct
 {
-    // [PN] Ensure framebuffer is valid and in 32-bit mode
-    if (!argbbuffer || argbbuffer->format->BytesPerPixel != 4)
-        return;
+    Uint32 *pixels;
+    int     stride, w, h, block;
+} pp_ss_t;
 
-    // [PN] Transposed surface: w = SCREENHEIGHT (pitch), h = SCREENWIDTH.
-    // [JN] Exclude status bar area from smoothing if active: the bar spans
-    // screen rows, which are surface columns here.
-    const int stride = argbbuffer->w;
-    const int w = stride - (st_background_on ? st_height : 0);
-    const int h = argbbuffer->h;
-    Uint32 *restrict pixels = (Uint32*)argbbuffer->pixels;
-    const int block = post_supersample + 1;
+static void V_PProc_SupersampledSmoothingRange (void *userdata, const int t0, const int t1)
+{
+    const pp_ss_t *const job = (const pp_ss_t *)userdata;
+    Uint32 *restrict const pixels = job->pixels;
+    const int stride = job->stride, w = job->w, h = job->h, block = job->block;
 
-    // [PN] Iterate through the image in blocks
-    for (int by = 0; by < h; by += block)
+    for (int t = t0; t < t1; ++t)
     {
+        const int by = t * block;
         for (int bx = 0; bx < w; bx += block)
         {
             int r = 0, g = 0, b = 0, count = 0;
@@ -159,6 +188,28 @@ void V_PProc_SupersampledSmoothing (boolean st_background_on, int st_height)
     }
 }
 
+
+void V_PProc_SupersampledSmoothing (boolean st_background_on, int st_height)
+{
+    // [PN] Ensure framebuffer is valid and in 32-bit mode
+    if (!argbbuffer || argbbuffer->format->BytesPerPixel != 4)
+        return;
+
+    // [PN] Transposed surface: w = SCREENHEIGHT (pitch), h = SCREENWIDTH.
+    // [JN] Exclude status bar area from smoothing if active: the bar spans
+    // screen rows, which are surface columns here.
+    const int stride = argbbuffer->w;
+    const int w = stride - (st_background_on ? st_height : 0);
+    const int h = argbbuffer->h;
+    Uint32 *restrict pixels = (Uint32*)argbbuffer->pixels;
+    const int block = post_supersample + 1;
+
+    pp_ss_t job = { pixels, stride, w, h, block };
+    I_ThreadsRunRange((h + block - 1) / block, 8, V_PProc_SupersampledSmoothingRange, &job);
+
+}
+
+
 // -----------------------------------------------------------------------------
 // V_PProc_OverbrightGlow
 //  [PN] Applies a soft, color-tinted glow to the frame based on the dominant
@@ -166,25 +217,25 @@ void V_PProc_SupersampledSmoothing (boolean st_background_on, int st_height)
 //  exponential smoothing.
 // -----------------------------------------------------------------------------
 
-static void V_PProc_OverbrightGlow (void)
+static int pp_glow_sums[1024][4];
+
+typedef struct
 {
-    // [PN] Validate input buffer and 32-bit format.
-    if (!argbbuffer || argbbuffer->format->BytesPerPixel != 4)
-        return;
+    Uint32 *pixels;
+    int     glow_r, glow_g, glow_b;
+} pp_glow_t;
 
-    const int w = argbbuffer->w;
-    const int h = argbbuffer->h;
-    Uint32 *restrict pixels = (Uint32 *)argbbuffer->pixels;
-
-    static int glow_r = 0, glow_g = 0, glow_b = 0;
+static void V_PProc_OverbrightGlowRange (void *userdata, const int start, const int end)
+{
+    const pp_glow_t *const job = (const pp_glow_t *)userdata;
+    Uint32 *p = job->pixels + start;
+    const Uint32 *const last = job->pixels + end;
+    const int glow_r = job->glow_r, glow_g = job->glow_g, glow_b = job->glow_b;
 
     int bright_count = 0;
     int bright_r = 0, bright_g = 0, bright_b = 0;
 
-    const int rate = 13; // how quickly we adapt (~0.05 in Q8.8)
-
-    // [PN] Single loop to calculate brightness and apply glow simultaneously
-    for (Uint32 *restrict p = pixels, *end = pixels + (w * h); p < end; ++p)
+    for (; p < last; ++p)
     {
         Uint32 c = *p;
         int r = (c >> 16) & 0xFF;
@@ -210,6 +261,45 @@ static void V_PProc_OverbrightGlow (void)
         *p = (0xFF << 24) | (glow_r_adj << 16) | (glow_g_adj << 8) | glow_b_adj;
     }
 
+    const int task = start / PP_CHUNK;
+
+    pp_glow_sums[task][0] = bright_count;
+    pp_glow_sums[task][1] = bright_r;
+    pp_glow_sums[task][2] = bright_g;
+    pp_glow_sums[task][3] = bright_b;
+}
+
+static void V_PProc_OverbrightGlow (void)
+{
+    // [PN] Validate input buffer and 32-bit format.
+    if (!argbbuffer || argbbuffer->format->BytesPerPixel != 4)
+        return;
+
+    const int w = argbbuffer->w;
+    const int h = argbbuffer->h;
+    Uint32 *restrict pixels = (Uint32 *)argbbuffer->pixels;
+
+    static int glow_r = 0, glow_g = 0, glow_b = 0;
+
+    const int rate = 13; // how quickly we adapt (~0.05 in Q8.8)
+    const int npix = w * h;
+
+    pp_glow_t job = { pixels, glow_r, glow_g, glow_b };
+
+    I_ThreadsRunRange(npix, PP_CHUNK, V_PProc_OverbrightGlowRange, &job);
+
+    const int tasks = (npix + PP_CHUNK - 1) / PP_CHUNK;
+    int bright_count = 0;
+    int bright_r = 0, bright_g = 0, bright_b = 0;
+
+    for (int t = 0; t < tasks; t++)
+    {
+        bright_count += pp_glow_sums[t][0];
+        bright_r += pp_glow_sums[t][1];
+        bright_g += pp_glow_sums[t][2];
+        bright_b += pp_glow_sums[t][3];
+    }
+
     // [PN] Adapt exposure based on the average brightness of bright pixels
     if (bright_count > 0)
     {
@@ -219,11 +309,209 @@ static void V_PProc_OverbrightGlow (void)
     }
 }
 
+
+
 // -----------------------------------------------------------------------------
 // V_PProc_BloomGlow
 //  [PN] Applies an optimized bloom effect with adaptive blur size.
 //  Fixed 4x4 downscale, separable blur, resolution-aware bloom spread.
 // -----------------------------------------------------------------------------
+
+typedef struct
+{
+    Uint32 *src;
+    Uint32 *bloom;
+    Uint32 *blur;
+    int     w, h, sw, sh, stride;
+    int     blur_radius, recip, boost;
+} pp_bloom_t;
+
+static void V_PProc_BloomDownsampleRange (void *userdata, const int b0, const int b1)
+{
+    const pp_bloom_t *const job = (const pp_bloom_t *)userdata;
+    const Uint32 *restrict const src = job->src;
+    Uint32 *restrict const bloom = job->bloom;
+    const int w = job->w, h = job->h, sw = job->sw, stride = job->stride;
+
+    for (int by = b0; by < b1; ++by)
+    {
+        const int y0 = by * 4;
+        const int y_max = (y0 + 4 < h) ? 4 : h - y0;
+        for (int bx = 0; bx < sw; ++bx)
+        {
+            const int x0 = bx * 4;
+            const int x_max = (x0 + 4 < w) ? 4 : w - x0;
+            int sum_r = 0, sum_g = 0, sum_b = 0, count = 0;
+
+            for (int dy = 0; dy < y_max; ++dy)
+            {
+                const int y = y0 + dy;
+                const int row = y * w;
+                for (int dx = 0; dx < x_max; ++dx)
+                {
+                    const int x = x0 + dx;
+                    const Uint32 c = src[row + x];
+                    const int r = (c >> 16) & 0xFF;
+                    const int g = (c >> 8) & 0xFF;
+                    const int b = c & 0xFF;
+                    const int luma = (r * 3 + g * 6 + b) >> 3; // [PN] fast luma estimation
+                    if (luma > 200)
+                    {
+                        sum_r += r;
+                        sum_g += g;
+                        sum_b += b;
+                        ++count;
+                    }
+                }
+            }
+            if (count)
+                bloom[by * stride + bx] = (0xFF << 24)
+                                        | ((sum_r / count) << 16)
+                                        | ((sum_g / count) << 8)
+                                        |  (sum_b / count);
+            else
+                bloom[by * stride + bx] = 0;
+        }
+    }
+}
+
+static void V_PProc_BloomHorizRange (void *userdata, const int y0, const int y1)
+{
+    const pp_bloom_t *const job = (const pp_bloom_t *)userdata;
+    const Uint32 *restrict const bloom = job->bloom;
+    Uint32 *restrict const blur = job->blur;
+    const int sw = job->sw, stride = job->stride;
+    const int blur_radius = job->blur_radius, recip = job->recip;
+
+    // [PN] Main loop — per scan‑line
+    for (int y = y0; y < y1; ++y)
+    {
+        const int row = y * stride;
+        int r_sum = 0, g_sum = 0, b_sum = 0;
+
+        // [JN] Initialize sum for the first window.
+        for (int kx = -blur_radius; kx <= blur_radius; ++kx)
+        {
+            const Uint32 c = bloom[row + (blur_radius + kx)];
+            r_sum += (c >> 16) & 0xFF;
+            g_sum += (c >> 8) & 0xFF;
+            b_sum += c & 0xFF;
+        }
+        blur[row + blur_radius] = (0xFF << 24)
+                                | (((r_sum * recip) >> 16) << 16)
+                                | (((g_sum * recip) >> 16) << 8)
+                                |  ((b_sum * recip) >> 16);
+
+        // [JN] Sliding window for the remaining x.
+        for (int x = blur_radius + 1; x < sw - blur_radius; ++x)
+        {
+            // [JN] Subtract the left pixel, add the right pixel.
+            const Uint32 c_out = bloom[row + (x - blur_radius - 1)];
+            const Uint32 c_in  = bloom[row + (x + blur_radius)];
+            r_sum += ((c_in >> 16) & 0xFF) - ((c_out >> 16) & 0xFF);
+            g_sum += ((c_in >> 8) & 0xFF) - ((c_out >> 8) & 0xFF);
+            b_sum += (c_in & 0xFF) - (c_out & 0xFF);
+
+            blur[row + x] = (0xFF << 24)
+                          | (((r_sum * recip) >> 16) << 16)
+                          | (((g_sum * recip) >> 16) << 8)
+                          |  ((b_sum * recip) >> 16);
+        }
+    }
+}
+
+static void V_PProc_BloomVertRange (void *userdata, const int x0, const int x1)
+{
+    const pp_bloom_t *const job = (const pp_bloom_t *)userdata;
+    Uint32 *restrict const bloom = job->bloom;
+    const Uint32 *restrict const blur = job->blur;
+    const int sh = job->sh, stride = job->stride;
+    const int blur_radius = job->blur_radius, recip = job->recip;
+
+    // [PN] Vertical blur
+    for (int x = x0; x < x1; ++x)
+    {
+        int r_sum = 0, g_sum = 0, b_sum = 0;
+
+        // [JN] Initialize sum for the first window along y.
+        for (int ky = -blur_radius; ky <= blur_radius; ++ky)
+        {
+            const int krow = (blur_radius + ky) * stride;
+            const Uint32 c = blur[krow + x];
+            r_sum += (c >> 16) & 0xFF;
+            g_sum += (c >> 8) & 0xFF;
+            b_sum += c & 0xFF;
+        }
+        bloom[blur_radius * stride + x] = (0xFF << 24)
+                                        | (((r_sum * recip) >> 16) << 16)
+                                        | (((g_sum * recip) >> 16) << 8)
+                                        |  ((b_sum * recip) >> 16);
+
+        // [JN] Sliding window along y.
+        for (int y = blur_radius + 1; y < sh - blur_radius; ++y)
+        {
+            const int row_out = (y - blur_radius - 1) * stride;
+            const int row_in  = (y + blur_radius) * stride;
+            const Uint32 c_out = blur[row_out + x];
+            const Uint32 c_in  = blur[row_in + x];
+            r_sum += ((c_in >> 16) & 0xFF) - ((c_out >> 16) & 0xFF);
+            g_sum += ((c_in >> 8) & 0xFF) - ((c_out >> 8) & 0xFF);
+            b_sum += (c_in & 0xFF) - (c_out & 0xFF);
+
+            bloom[y * stride + x] = (0xFF << 24)
+                                  | (((r_sum * recip) >> 16) << 16)
+                                  | (((g_sum * recip) >> 16) << 8)
+                                  |  ((b_sum * recip) >> 16);
+        }
+    }
+}
+
+static void V_PProc_BloomUpscaleRange (void *userdata, const int b0, const int b1)
+{
+    const pp_bloom_t *const job = (const pp_bloom_t *)userdata;
+    Uint32 *restrict const src = job->src;
+    const Uint32 *restrict const bloom = job->bloom;
+    const int w = job->w, h = job->h, sw = job->sw, stride = job->stride;
+    const int boost = job->boost;
+
+    for (int by = b0; by < b1; ++by)
+    {
+        const int y0 = by * 4;
+        const int y_max = (y0 + 4 < h) ? 4 : h - y0;
+        for (int bx = 0; bx < sw; ++bx)
+        {
+            const Uint32 bloom_px = bloom[by * stride + bx];
+            const int r_b = (bloom_px >> 16) & 0xFF;
+            const int g_b = (bloom_px >> 8) & 0xFF;
+            const int b_b = bloom_px & 0xFF;
+
+            if ((r_b | g_b | b_b) == 0)
+                continue;
+
+            const int x0 = bx * 4;
+            const int x_max = (x0 + 4 < w) ? 4 : w - x0;
+
+            for (int dy = 0; dy < y_max; ++dy)
+            {
+                const int y = y0 + dy;
+                const int row = y * w;
+                for (int dx = 0; dx < x_max; ++dx)
+                {
+                    const int x = x0 + dx;
+                    Uint32 *restrict p = &src[row + x];
+                    const Uint32 base = *p;
+                    const int r = (base >> 16) & 0xFF;
+                    const int g = (base >> 8) & 0xFF;
+                    const int b = base & 0xFF;
+                    int r_blend = r + ((r_b * boost) >> 2); if (r_blend > 255) r_blend = 255;
+                    int g_blend = g + ((g_b * boost) >> 2); if (g_blend > 255) g_blend = 255;
+                    int b_blend = b + ((b_b * boost) >> 2); if (b_blend > 255) b_blend = 255;
+                    *p = (0xFF << 24) | (r_blend << 16) | (g_blend << 8) | b_blend;
+                }
+            }
+        }
+    }
+}
 
 static void V_PProc_BloomGlow(void)
 {
@@ -268,176 +556,27 @@ static void V_PProc_BloomGlow(void)
     Uint32 *restrict bloom = bloom_buf;
     Uint32 *restrict blur = blur_buf;
 
-    // --- Threshold extraction and downsample ---
-    for (int by = 0; by < sh; ++by)
-    {
-        const int y0 = by * 4;
-        const int y_max = (y0 + 4 < h) ? 4 : h - y0;
-        for (int bx = 0; bx < sw; ++bx)
-        {
-            const int x0 = bx * 4;
-            const int x_max = (x0 + 4 < w) ? 4 : w - x0;
-            int sum_r = 0, sum_g = 0, sum_b = 0, count = 0;
-
-            for (int dy = 0; dy < y_max; ++dy)
-            {
-                const int y = y0 + dy;
-                const int row = y * w;
-                for (int dx = 0; dx < x_max; ++dx)
-                {
-                    const int x = x0 + dx;
-                    const Uint32 c = src[row + x];
-                    const int r = (c >> 16) & 0xFF;
-                    const int g = (c >> 8) & 0xFF;
-                    const int b = c & 0xFF;
-                    const int luma = (r * 3 + g * 6 + b) >> 3; // [PN] fast luma estimation
-                    if (luma > 200)
-                    {
-                        sum_r += r;
-                        sum_g += g;
-                        sum_b += b;
-                        ++count;
-                    }
-                }
-            }
-            if (count)
-                bloom[by * stride + bx] = (0xFF << 24)
-                                        | ((sum_r / count) << 16)
-                                        | ((sum_g / count) << 8)
-                                        |  (sum_b / count);
-            else
-                bloom[by * stride + bx] = 0;
-        }
-    }
-
-    // --- Separable blur pass ---
-
     // [PN] Determine blur radius based on resolution
     const int blur_radius = (vid_resolution >= 3) ? 2 : 1; // 1 -> 3x3, 2 -> 5x5 blur
 
-    // [JN] Precomputed reciprocals for Q16 fixed-point.
     #define RECIP3  21845  // (1/3) * 65536
     #define RECIP5  13107  // (1/5) * 65536
     const int count = 2 * blur_radius + 1;
     const int recip = (count == 3) ? RECIP3 : RECIP5;
 
-    // [PN] Horizontal blur
-    for (int y = 0; y < sh; ++y)
-    {
-        const int row = y * stride;
-        int r_sum = 0, g_sum = 0, b_sum = 0;
-
-        // [JN] Initialize sum for the first window.
-        for (int kx = -blur_radius; kx <= blur_radius; ++kx)
-        {
-            const Uint32 c = bloom[row + (blur_radius + kx)];
-            r_sum += (c >> 16) & 0xFF;
-            g_sum += (c >> 8) & 0xFF;
-            b_sum += c & 0xFF;
-        }
-        blur[row + blur_radius] = (0xFF << 24)
-                                | (((r_sum * recip) >> 16) << 16)
-                                | (((g_sum * recip) >> 16) << 8)
-                                |  ((b_sum * recip) >> 16);
-
-        // [JN] Sliding window for the remaining x.
-        for (int x = blur_radius + 1; x < sw - blur_radius; ++x)
-        {
-            // [JN] Subtract the left pixel, add the right pixel.
-            const Uint32 c_out = bloom[row + (x - blur_radius - 1)];
-            const Uint32 c_in  = bloom[row + (x + blur_radius)];
-            r_sum += ((c_in >> 16) & 0xFF) - ((c_out >> 16) & 0xFF);
-            g_sum += ((c_in >> 8) & 0xFF) - ((c_out >> 8) & 0xFF);
-            b_sum += (c_in & 0xFF) - (c_out & 0xFF);
-
-            blur[row + x] = (0xFF << 24)
-                          | (((r_sum * recip) >> 16) << 16)
-                          | (((g_sum * recip) >> 16) << 8)
-                          |  ((b_sum * recip) >> 16);
-        }
-    }
-
-    // [PN] Vertical blur
-    for (int x = 0; x < sw; ++x)
-    {
-        int r_sum = 0, g_sum = 0, b_sum = 0;
-
-        // [JN] Initialize sum for the first window along y.
-        for (int ky = -blur_radius; ky <= blur_radius; ++ky)
-        {
-            const int krow = (blur_radius + ky) * stride;
-            const Uint32 c = blur[krow + x];
-            r_sum += (c >> 16) & 0xFF;
-            g_sum += (c >> 8) & 0xFF;
-            b_sum += c & 0xFF;
-        }
-        bloom[blur_radius * stride + x] = (0xFF << 24)
-                                        | (((r_sum * recip) >> 16) << 16)
-                                        | (((g_sum * recip) >> 16) << 8)
-                                        |  ((b_sum * recip) >> 16);
-
-        // [JN] Sliding window along y.
-        for (int y = blur_radius + 1; y < sh - blur_radius; ++y)
-        {
-            const int row_out = (y - blur_radius - 1) * stride;
-            const int row_in  = (y + blur_radius) * stride;
-            const Uint32 c_out = blur[row_out + x];
-            const Uint32 c_in  = blur[row_in + x];
-            r_sum += ((c_in >> 16) & 0xFF) - ((c_out >> 16) & 0xFF);
-            g_sum += ((c_in >> 8) & 0xFF) - ((c_out >> 8) & 0xFF);
-            b_sum += (c_in & 0xFF) - (c_out & 0xFF);
-
-            bloom[y * stride + x] = (0xFF << 24)
-                                  | (((r_sum * recip) >> 16) << 16)
-                                  | (((g_sum * recip) >> 16) << 8)
-                                  |  ((b_sum * recip) >> 16);
-        }
-    }
-
-    // --- Upscale and blend ---
-
     // [JN] Calculate blending boost depending on rendering resolution.
-    static const int boost_factor[] = { 0, 1, 1, 2, 2, 2, 2 };
+    // [PN] Indexed by vid_resolution, so it must cover every step up to MAXHIRES.
+    static const int boost_factor[] = { 0, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2 };
     const int boost = boost_factor[vid_resolution];
 
-    for (int by = 0; by < sh; ++by)
-    {
-        const int y0 = by * 4;
-        const int y_max = (y0 + 4 < h) ? 4 : h - y0;
-        for (int bx = 0; bx < sw; ++bx)
-        {
-            const Uint32 bloom_px = bloom[by * stride + bx];
-            const int r_b = (bloom_px >> 16) & 0xFF;
-            const int g_b = (bloom_px >> 8) & 0xFF;
-            const int b_b = bloom_px & 0xFF;
+    pp_bloom_t job = { src, bloom, blur, w, h, sw, sh, stride, blur_radius, recip, boost };
 
-            if ((r_b | g_b | b_b) == 0)
-                continue;
-
-            const int x0 = bx * 4;
-            const int x_max = (x0 + 4 < w) ? 4 : w - x0;
-    
-            for (int dy = 0; dy < y_max; ++dy)
-            {
-                const int y = y0 + dy;
-                const int row = y * w;
-                for (int dx = 0; dx < x_max; ++dx)
-                {
-                    const int x = x0 + dx;
-                    Uint32 *restrict p = &src[row + x];
-                    const Uint32 base = *p;
-                    const int r = (base >> 16) & 0xFF;
-                    const int g = (base >> 8) & 0xFF;
-                    const int b = base & 0xFF;
-                    int r_blend = r + ((r_b * boost) >> 2); if (r_blend > 255) r_blend = 255;
-                    int g_blend = g + ((g_b * boost) >> 2); if (g_blend > 255) g_blend = 255;
-                    int b_blend = b + ((b_b * boost) >> 2); if (b_blend > 255) b_blend = 255;
-                    *p = (0xFF << 24) | (r_blend << 16) | (g_blend << 8) | b_blend;
-                }
-            }
-        }
-    }
+    I_ThreadsRunRange(sh, 8, V_PProc_BloomDownsampleRange, &job);
+    I_ThreadsRunRange(sh, 8, V_PProc_BloomHorizRange, &job);
+    I_ThreadsRunRange(sw, 16, V_PProc_BloomVertRange, &job);
+    I_ThreadsRunRange(sh, 8, V_PProc_BloomUpscaleRange, &job);
 }
+
 
 // -----------------------------------------------------------------------------
 // V_PProc_AnalogRGBDrift
@@ -446,6 +585,43 @@ static void V_PProc_BloomGlow(void)
 //  Creates a chromatic aberration/glitchy visual by shifting color channels 
 //  on CPU after the frame is rendered.
 // -----------------------------------------------------------------------------
+
+typedef struct
+{
+    pixel_t       *src;
+    const pixel_t *orig;
+    const int     *x_src_r;
+    const int     *x_src_b;
+    int            width, height;
+} pp_rgbdrift_t;
+
+static void V_PProc_AnalogRGBDriftRange (void *userdata, const int y0, const int y1)
+{
+    const pp_rgbdrift_t *const job = (const pp_rgbdrift_t *)userdata;
+    pixel_t *restrict const src = job->src;
+    const pixel_t *restrict const chromabuf = job->orig;
+    const int *restrict const x_src_r = job->x_src_r;
+    const int *restrict const x_src_b = job->x_src_b;
+    const int width = job->width;
+    const int height = job->height;
+
+    for (int y = y0; y < y1; ++y)
+    {
+        for (int x = 0; x < width; ++x)
+        {
+            const size_t idx = (size_t)x * height + y;
+            const pixel_t orig = chromabuf[idx];
+            const pixel_t rsrc = chromabuf[(size_t)x_src_r[x] * height + y];
+            const pixel_t bsrc = chromabuf[(size_t)x_src_b[x] * height + y];
+
+            const int r = (rsrc >> 16) & 0xFF;
+            const int g = (orig >> 8) & 0xFF;
+            const int b = bsrc & 0xFF;
+
+            src[idx] = 0xFF000000 | (r << 16) | (g << 8) | b;
+        }
+    }
+}
 
 static void V_PProc_AnalogRGBDrift (void)
 {
@@ -474,7 +650,7 @@ static void V_PProc_AnalogRGBDrift (void)
 
     // [PN] Copy the current frame into the temporary buffer
     pixel_t *restrict const src = (pixel_t*)argbbuffer->pixels;
-    memcpy(chromabuf, src, needed_size);
+    V_PProc_Copy(chromabuf, src, (int)total_pixels);
 
     // [JN] Calculate the RGB drift offset depending on resolution.
     const int dx = post_rgbdrift + ((vid_resolution > 2) ? (vid_resolution - 2) : 0);
@@ -510,28 +686,11 @@ static void V_PProc_AnalogRGBDrift (void)
         last_dx = dx;
     }
 
-    // [PN] Loop through each row of pixels
-    for (int y = 0; y < height; ++y)
-    {
-        // [PN] Process each pixel in the row
-        for (int x = 0; x < width; ++x)
-        {
-            const size_t idx = (size_t)x * height + y;
-            // [PN] Fetch original pixel and shifted red/blue samples
-            const pixel_t orig = chromabuf[idx];
-            const pixel_t rsrc = chromabuf[(size_t)x_src_r[x] * height + y]; // Shifted red
-            const pixel_t bsrc = chromabuf[(size_t)x_src_b[x] * height + y]; // Shifted blue
-
-            // [PN] Extract RGB components and apply the shift
-            const int r = (rsrc >> 16) & 0xFF;
-            const int g = (orig >> 8) & 0xFF; // Keep original green
-            const int b = bsrc & 0xFF;
-
-            // [PN] Compose the final pixel with altered red/blue and original green
-            src[idx] = 0xFF000000 | (r << 16) | (g << 8) | b;
-        }
-    }
+    pp_rgbdrift_t job = { src, chromabuf, x_src_r, x_src_b, width, height };
+    I_ThreadsRunRange(height, 32, V_PProc_AnalogRGBDriftRange, &job);
 }
+
+
 
 // -----------------------------------------------------------------------------
 // V_PProc_VHSLineDistortion
@@ -608,41 +767,27 @@ static void V_PProc_VHSLineDistortion (void)
 //  Implemented using Q8.8 fixed-point math — no floats used.
 // -----------------------------------------------------------------------------
 
-static void V_PProc_ScreenVignette (void)
+typedef struct
 {
-    // [PN] Validate input buffer and 32-bit pixel format
-    if (!argbbuffer || argbbuffer->format->BytesPerPixel != 4)
-        return;
+    Uint32 *fb;
+    int     w, cx, cy;
+    int     max_dist2;
+    int     att_max;
+} pp_vignette_t;
 
-    const int  w  = argbbuffer->w;
-    const int  h  = argbbuffer->h;
-    Uint32 *restrict const fb = (Uint32 *)argbbuffer->pixels;
+static void V_PProc_ScreenVignetteRange (void *userdata, const int y0, const int y1)
+{
+    const pp_vignette_t *const job = (const pp_vignette_t *)userdata;
+    const int w = job->w, cx = job->cx, cy = job->cy;
+    const int max_dist2 = job->max_dist2, att_max = job->att_max;
+    Uint32 *restrict const fb = job->fb;
 
-    // [PN] Geometry & pre‑computed constants
-    const int cx = w >> 1;                 // centre‑x
-    const int cy = h >> 1;                 // centre‑y
-    const int max_dist2 = cx * cx + cy * cy;
-
-    // [PN] 0 = off … 4 = strongest
-    static const int att_tbl[] = { 0, 80, 146, 200, 255 };
-    const int att_max = att_tbl[post_vignette];
-    if (att_max == 0)                      // early‑out if vignette disabled
-        return;
-
-    // [PN] Main loop — per scan‑line
-    for (int y = 0; y < h; ++y)
+    for (int y = y0; y < y1; ++y)
     {
         const int dy   = y - cy;
         const int dy2  = dy * dy;
         Uint32 *restrict row = fb + (size_t)y * w;
 
-        /* Incremental x² logic:
-           dist2  = (‑cx)² + dy²  at x = 0
-           inc    = 2·x + 1       derivative of x²
-           After each pixel:
-             dist2 += inc
-             inc   += 2
-         */
         int x      = 0;
         int dx     = -cx;
         int dist2  = dx * dx + dy2;
@@ -662,13 +807,37 @@ static void V_PProc_ScreenVignette (void)
             const int g = (((px >>  8) & 0xFF) * scale) >> 8;
             const int b = (( px        & 0xFF) * scale) >> 8;
 
+            // [PN] Incremental x² update
             row[x] = 0xFF000000 | (r << 16) | (g << 8) | b;
 
-            // [PN] Incremental x² update
             dist2 += inc;
             inc   += 2;
         }
     }
+}
+
+static void V_PProc_ScreenVignette (void)
+{
+    // [PN] Validate input buffer and 32-bit pixel format
+    if (!argbbuffer || argbbuffer->format->BytesPerPixel != 4)
+        return;
+
+    const int  w  = argbbuffer->w;
+    const int  h  = argbbuffer->h;
+    Uint32 *restrict const fb = (Uint32 *)argbbuffer->pixels;
+
+    const int cx = w >> 1;
+    const int cy = h >> 1;
+    const int max_dist2 = cx * cx + cy * cy;
+
+    static const int att_tbl[] = { 0, 80, 146, 200, 255 };
+    const int att_max = att_tbl[post_vignette];
+    if (att_max == 0)
+        return;
+
+    pp_vignette_t job = { fb, w, cx, cy, max_dist2, att_max };
+
+    I_ThreadsRunRange(h, 32, V_PProc_ScreenVignetteRange, &job);
 }
 
 // -----------------------------------------------------------------------------
@@ -690,6 +859,34 @@ static void V_PProc_ScreenVignette (void)
 // -----------------------------------------------------------------------------
 
 #define MAX_BLUR_LAG 1
+
+typedef struct
+{
+    Uint32       *fb;
+    const Uint32 *oldF;
+    int           w_cur, w_prev;
+} pp_mblur_t;
+
+static void V_PProc_MotionBlurRange (void *userdata, const int start, const int end)
+{
+    const pp_mblur_t *const job = (const pp_mblur_t *)userdata;
+    Uint32 *restrict const fb = job->fb;
+    const Uint32 *restrict const oldF = job->oldF;
+    const int w_cur = job->w_cur, w_prev = job->w_prev;
+
+    for (int i = start; i < end; ++i)
+    {
+        const Uint32 c = fb[i];
+        const Uint32 o = oldF[i];
+
+        const int r = (((c >> 16 & 0xFF) * w_cur)  + ((o >> 16 & 0xFF) * w_prev)) >> 8;
+        const int g = (((c >>  8 & 0xFF) * w_cur)  + ((o >>  8 & 0xFF) * w_prev)) >> 8;
+        const int b = (((c       & 0xFF) * w_cur)  + ((o       & 0xFF) * w_prev)) >> 8;
+
+        fb[i] = 0xFF000000 | (r << 16) | (g << 8) | b;
+    }
+}
+
 
 static void V_PProc_MotionBlur (void)
 {
@@ -770,27 +967,18 @@ static void V_PProc_MotionBlur (void)
     if (!oldF) return;   // nothing to blend with yet
 
     // [PN] Blend loop
-    for (size_t i = 0; i < pix_cnt; ++i)
-    {
-        const Uint32 c = fb[i];
-        const Uint32 o = oldF[i];
-
-        const int r = (((c >> 16 & 0xFF) * w_cur)  + ((o >> 16 & 0xFF) * w_prev)) >> 8;
-        const int g = (((c >>  8 & 0xFF) * w_cur)  + ((o >>  8 & 0xFF) * w_prev)) >> 8;
-        const int b = (((c       & 0xFF) * w_cur)  + ((o       & 0xFF) * w_prev)) >> 8;
-
-        fb[i] = 0xFF000000 | (r << 16) | (g << 8) | b;
-    }
+    pp_mblur_t job = { fb, oldF, w_cur, w_prev };
+    I_ThreadsRunRange((int)pix_cnt, PP_CHUNK, V_PProc_MotionBlurRange, &job);
 
     // [PN] Save current frame
     if (uncapped)
     {
         ring_idx = (ring_idx + 1) & MAX_BLUR_LAG;  // mod power‑of‑two
-        memcpy(ring[ring_idx], fb, buf_sz);
+        V_PProc_Copy(ring[ring_idx], fb, (int)pix_cnt);
     }
     else
     {
-        memcpy(prev_frame, fb, buf_sz);
+        V_PProc_Copy(prev_frame, fb, (int)pix_cnt);
     }
 }
 
@@ -800,6 +988,69 @@ static void V_PProc_MotionBlur (void)
 //  updated once per game tick using a fast integer-based formula and stored in
 //  a reusable 8-bit buffer.
 // -----------------------------------------------------------------------------
+
+typedef struct
+{
+    uint8_t     *map;
+    unsigned int seed;
+    int          amp;
+    int          mix_seed;
+} pp_grain_noise_t;
+
+typedef struct
+{
+    Uint32        *pixels;
+    const uint8_t *noise;
+} pp_grain_apply_t;
+
+static void V_PProc_FilmGrainNoiseRange (void *userdata, const int start, const int end)
+{
+    const pp_grain_noise_t *const job = (const pp_grain_noise_t *)userdata;
+    uint8_t *const grain_noise_map = job->map;
+    const unsigned int seed = job->seed;
+    const int amp = job->amp;
+    const int mix_seed = job->mix_seed;
+
+    for (int i = start; i < end; ++i)
+    {
+            // [JN] Fast low-cost pixel shuffler — XORs a mixed index with seed,
+            // then distorts bits via variable right-shift.
+            // Produces grain-like chaos with no patterns or banding.
+            // No multiplications, no rand() per pixel.
+            unsigned int mix = seed ^ (i + (i >> 7) + (i << 3));
+            mix ^= (mix >> mix_seed);
+            
+            const int offset = (int)(mix % (amp * 2 + 1)) - amp;
+            grain_noise_map[i] = (uint8_t)(offset + 128);
+    }
+}
+
+static void V_PProc_FilmGrainApplyRange (void *userdata, const int start, const int end)
+{
+    const pp_grain_apply_t *const job = (const pp_grain_apply_t *)userdata;
+    Uint32 *restrict const pixels = job->pixels;
+    const uint8_t *restrict const noise = job->noise;
+
+    // [PN] Apply per-pixel noise offset to RGB channels
+    for (int i = start; i < end; ++i)
+    {
+        const int offset = (int)noise[i] - 128;
+
+        const Uint32 px = pixels[i];
+        int r = ((px >> 16) & 0xFF) + offset;
+        int g = ((px >>  8) & 0xFF) + offset;
+        int b = ( px        & 0xFF) + offset;
+
+        // [PN] Clamp RGB values to 0..255
+        if (r < 0) r = 0; else if (r > 255) r = 255;
+        if (g < 0) g = 0; else if (g > 255) g = 255;
+        if (b < 0) b = 0; else if (b > 255) b = 255;
+
+        // [PN] Store final pixel with original alpha
+        pixels[i] = 0xFF000000 | (r << 16) | (g << 8) | b;
+    }
+}
+
 
 static void V_PProc_FilmGrain (void)
 {
@@ -835,18 +1086,8 @@ static void V_PProc_FilmGrain (void)
         const int amp = post_filmgrain * 2;             // [PN] Noise amplitude range: [-amp..+amp]
         const int mix_seed = (ID_RealRandom() % 8) + 1; // [JN] Randomized mixed seed for using below.
 
-        for (size_t i = 0; i < npix; ++i)
-        {
-            // [JN] Fast low-cost pixel shuffler — XORs a mixed index with seed,
-            // then distorts bits via variable right-shift.
-            // Produces grain-like chaos with no patterns or banding.
-            // No multiplications, no rand() per pixel.
-            unsigned int mix = seed ^ (i + (i >> 7) + (i << 3));
-            mix ^= (mix >> mix_seed);
-            
-            const int offset = (int)(mix % (amp * 2 + 1)) - amp;
-            grain_noise_map[i] = (uint8_t)(offset + 128);
-        }
+        pp_grain_noise_t job = { grain_noise_map, seed, amp, mix_seed };
+        I_ThreadsRunRange((int)npix, PP_CHUNK, V_PProc_FilmGrainNoiseRange, &job);
 
         last_gametic_updated = gametic;
     }
@@ -854,202 +1095,8 @@ static void V_PProc_FilmGrain (void)
     Uint32 *restrict const pixels = (Uint32 *restrict)argbbuffer->pixels;
     const uint8_t *restrict const noise = grain_noise_map;
 
-    // [PN] Apply per-pixel noise offset to RGB channels
-    for (size_t i = 0; i < npix; ++i)
-    {
-        const int offset = (int)noise[i] - 128;
-
-        const Uint32 px = pixels[i];
-        int r = ((px >> 16) & 0xFF) + offset;
-        int g = ((px >>  8) & 0xFF) + offset;
-        int b = ( px        & 0xFF) + offset;
-
-        // [PN] Clamp RGB values to 0..255
-        if (r < 0) r = 0; else if (r > 255) r = 255;
-        if (g < 0) g = 0; else if (g > 255) g = 255;
-        if (b < 0) b = 0; else if (b > 255) b = 255;
-
-        // [PN] Store final pixel with original alpha
-        pixels[i] = 0xFF000000 | (r << 16) | (g << 8) | b;
-    }
-}
-
-// -----------------------------------------------------------------------------
-// V_PProc_DepthOfFieldBlur
-//  [PN] Applies a radial depth-of-field blur based on distance from screen
-//  center. The blur radius dynamically scales with `vid_resolution` to ensure
-//  visibility across resolutions. Central pixels remain sharp, while peripheral
-//  areas are softened with a box blur of size 3x3 to 7x7.
-// -----------------------------------------------------------------------------
-
-static void V_PProc_DepthOfFieldBlur (void)
-{
-    // [PN] Validate input buffer and 32-bit pixel format
-    if (!argbbuffer || argbbuffer->format->BytesPerPixel != 4)
-        return;
-
-    const int width       = argbbuffer->w;
-    const int height      = argbbuffer->h;
-    if (width < 7 || height < 7)
-        return;
-
-    Uint32 *restrict pixels = (Uint32 *restrict)argbbuffer->pixels;
-    const int stride       = width;
-    const int cx           = width >> 1;
-    const int cy           = height >> 1;
-    const int resolution   = vid_resolution;
-    const int radius       = (resolution <= 2) ? 1 : (resolution <= 4) ? 2 : 3;
-    const int thresh       = 150 * resolution;
-    const int threshSq     = thresh * thresh;
-
-    // [PN] Central blur pass with radius-specific unrolling
-    switch (radius)
-    {
-        case 1:
-        {
-            const int ksz = 9;
-            for (int y = 1; y < height - 1; ++y)
-            {
-                const int dy    = y - cy;
-                const int dy2   = dy * dy;
-                Uint32 *restrict dst  = pixels + y * stride;
-                const Uint32 *restrict prev = dst - stride;
-                const Uint32 *restrict next = dst + stride;
-                for (int x = 1; x < width - 1; ++x)
-                {
-                    const int dx = x - cx;
-                    if (dx * dx + dy2 >= threshSq)
-                    {
-                        Uint32 c0 = prev[x - 1], c1 = prev[x], c2 = prev[x + 1];
-                        Uint32 c3 = dst[x - 1],               c5 = dst[x + 1];
-                        Uint32 c6 = next[x - 1], c7 = next[x], c8 = next[x + 1];
-                        int r_sum = ((c0 >> 16) & 0xFF) + ((c1 >> 16) & 0xFF) + ((c2 >> 16) & 0xFF)
-                                  + ((c3 >> 16) & 0xFF) + ((dst[x] >> 16) & 0xFF) + ((c5 >> 16) & 0xFF)
-                                  + ((c6 >> 16) & 0xFF) + ((c7 >> 16) & 0xFF) + ((c8 >> 16) & 0xFF);
-                        int g_sum = ((c0 >> 8)  & 0xFF) + ((c1 >> 8)  & 0xFF) + ((c2 >> 8)  & 0xFF)
-                                  + ((c3 >> 8)  & 0xFF) + ((dst[x] >> 8)  & 0xFF) + ((c5 >> 8)  & 0xFF)
-                                  + ((c6 >> 8)  & 0xFF) + ((c7 >> 8)  & 0xFF) + ((c8 >> 8)  & 0xFF);
-                        int b_sum = (c0 & 0xFF) + (c1 & 0xFF) + (c2 & 0xFF)
-                                  + (c3 & 0xFF) + (dst[x] & 0xFF) + (c5 & 0xFF)
-                                  + (c6 & 0xFF) + (c7 & 0xFF) + (c8 & 0xFF);
-                        dst[x] = (0xFFu << 24) | ((r_sum / ksz) << 16) | ((g_sum / ksz) << 8) | (b_sum / ksz);
-                    }
-                }
-            }
-        }
-        break;
-
-        case 2:
-        {
-            const int ksz = 25;
-            for (int y = 2; y < height - 2; ++y)
-            {
-                const int dy  = y - cy;
-                const int dy2 = dy * dy;
-                Uint32 *restrict dst = pixels + y * stride;
-                for (int x = 2; x < width - 2; ++x)
-                {
-                    const int dx = x - cx;
-                    if (dx * dx + dy2 < threshSq) continue;
-                    int r_sum = 0, g_sum = 0, b_sum = 0;
-                    const Uint32 *restrict rows[5] = {
-                        dst - 2 * stride,
-                        dst -     stride,
-                        dst,
-                        dst +     stride,
-                        dst + 2 * stride
-                    };
-                    for (int ry = 0; ry < 5; ++ry) {
-                        const Uint32 *restrict row = rows[ry];
-                        r_sum += (row[x - 2] >> 16) & 0xFF;
-                        g_sum += (row[x - 2] >>  8) & 0xFF;
-                        b_sum +=  row[x - 2]        & 0xFF;
-                        r_sum += (row[x - 1] >> 16) & 0xFF;
-                        g_sum += (row[x - 1] >>  8) & 0xFF;
-                        b_sum +=  row[x - 1]        & 0xFF;
-                        r_sum += (row[x    ] >> 16) & 0xFF;
-                        g_sum += (row[x    ] >>  8) & 0xFF;
-                        b_sum +=  row[x    ]        & 0xFF;
-                        r_sum += (row[x + 1] >> 16) & 0xFF;
-                        g_sum += (row[x + 1] >>  8) & 0xFF;
-                        b_sum +=  row[x + 1]        & 0xFF;
-                        r_sum += (row[x + 2] >> 16) & 0xFF;
-                        g_sum += (row[x + 2] >>  8) & 0xFF;
-                        b_sum +=  row[x + 2]        & 0xFF;
-                    }
-                    dst[x] = (0xFFu << 24) | ((r_sum / ksz) << 16) | ((g_sum / ksz) << 8) | (b_sum / ksz);
-                }
-            }
-        }
-        break;
-
-        default:
-        {   // radius == 3
-            const int ksz = 49;
-            for (int y = 3; y < height - 3; ++y)
-            {
-                const int dy  = y - cy;
-                const int dy2 = dy * dy;
-                Uint32 *restrict dst = pixels + y * stride;
-                for (int x = 3; x < width - 3; ++x)
-                {
-                    const int dx = x - cx;
-                    if (dx * dx + dy2 < threshSq) continue;
-                    int r_sum = 0, g_sum = 0, b_sum = 0;
-                    const Uint32 *restrict rows[7] = {
-                        dst - 3 * stride,
-                        dst - 2 * stride,
-                        dst -     stride,
-                        dst,
-                        dst +     stride,
-                        dst + 2 * stride,
-                        dst + 3 * stride
-                    };
-                    for (int ry = 0; ry < 7; ++ry)
-                    {
-                        const Uint32 *restrict row = rows[ry];
-                            for (int kx = -3; kx <= 3; ++kx) {
-                            Uint32 c = row[x + kx];
-                            r_sum += (c >> 16) & 0xFF;
-                            g_sum += (c >>  8) & 0xFF;
-                            b_sum +=  c        & 0xFF;
-                        }
-                    }
-                    dst[x] = (0xFFu << 24) | ((r_sum / ksz) << 16) | ((g_sum / ksz) << 8) | (b_sum / ksz);
-                }
-            }
-        }
-        break;
-    }
-
-    // [PN] Border blur (3x3) for left/right edges only
-    for (int y = 1; y < height - 1; ++y)
-    {
-        const int dy  = y - cy;
-        const int dy2 = dy * dy;
-        Uint32 *restrict dst = pixels + y * stride;
-        for (int x = 0; x < width; x += (width - 1))
-        {
-            const int dx = x - cx;
-            if (dx * dx + dy2 < threshSq) continue;
-            int r_sum = 0, g_sum = 0, b_sum = 0, count = 0;
-            for (int ky = -1; ky <= 1; ++ky)
-            {
-                const Uint32 *restrict row = pixels + (y + ky) * stride;
-                for (int kx = -1; kx <= 1; ++kx)
-                {
-                    int xx = x + kx;
-                    if ((unsigned)xx >= (unsigned)width) continue;
-                    Uint32 c = row[xx];
-                    r_sum += (c >> 16) & 0xFF;
-                    g_sum += (c >>  8) & 0xFF;
-                    b_sum +=  c        & 0xFF;
-                    ++count;
-                }
-            }
-            if (count) dst[x] = (0xFFu << 24) | ((r_sum / count) << 16) | ((g_sum / count) << 8) | (b_sum / count);
-        }
-    }
+    pp_grain_apply_t job = { pixels, noise };
+    I_ThreadsRunRange((int)npix, PP_CHUNK, V_PProc_FilmGrainApplyRange, &job);
 }
 
 
@@ -1091,7 +1138,7 @@ void V_PProc_Display (boolean supress)
 void V_PProc_PlayerView (void)
 {
     pproc_plyrview_effects =
-        post_bloom || post_filmgrain || post_motionblur || post_dofblur || post_vignette;
+        post_bloom || post_filmgrain || post_motionblur || post_vignette;
 
     if (cleanshot_pending)
         return;
@@ -1107,10 +1154,6 @@ void V_PProc_PlayerView (void)
     // Motion Blur
     if (post_motionblur)
         V_PProc_MotionBlur();
-
-    // Depth of Field Blur
-    if (post_dofblur)
-        V_PProc_DepthOfFieldBlur();
 
     // Screen Vignette
     if (post_vignette)

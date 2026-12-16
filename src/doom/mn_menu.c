@@ -596,7 +596,6 @@ static void M_ID_VHSLineDistortion (int choice);
 static void M_ID_ScreenVignette (int choice);
 static void M_ID_FilmGrain (int choice);
 static void M_ID_MotionBlur (int choice);
-static void M_ID_DepthOfFieldBlur (int choice);
 
 static void M_ScrollVideo (int choice);
 
@@ -1643,7 +1642,7 @@ static menuitem_t ID_Menu_Video_2[]=
     { M_MUL1, "SCREEN VIGNETTE",        M_ID_ScreenVignette,    's' },
     { M_MUL1, "FILM GRAIN",             M_ID_FilmGrain,         'f' },
     { M_MUL1, "MOTION BLUR",            M_ID_MotionBlur,        'm' },
-    { M_MUL2, "DEPTH OF FIELD BLUR",    M_ID_DepthOfFieldBlur,  'd' },
+    { M_SKIP, "", 0, '\0' },
     { M_SKIP, "", 0, '\0' },
     { M_SKIP, "", 0, '\0' },
     { M_SKIP, "", 0, '\0' },
@@ -1658,7 +1657,7 @@ static menu_t ID_Def_Video_2 =
     &ID_Def_Main,
     ID_Menu_Video_2,
     M_Draw_ID_Video_2,
-    ID_MENU_LEFTOFFSET, ID_MENU_TOPOFFSET,
+    ID_MENU_LEFTOFFSET - 16, ID_MENU_TOPOFFSET,
     0,
     true, false, true,
 };
@@ -1748,15 +1747,8 @@ static void M_Draw_ID_Video_2 (void)
                             post_motionblur ? cr[CR_GREEN_BRIGHT] : cr[CR_RED_BRIGHT],
                                 LINE_ALPHA(8));
 
-    // Depth if field blur
-    sprintf(str, post_dofblur ? "ON" : "OFF");
-    M_WriteTextGlow(M_ItemRightAlign(str), 99, str, 
-                        post_dofblur ? cr[CR_GREEN] : cr[CR_DARKRED],
-                            post_dofblur ? cr[CR_GREEN_BRIGHT] : cr[CR_RED_BRIGHT],
-                                LINE_ALPHA(9));
-
     // < Scroll pages >
-    M_DrawScrollPages(ID_MENU_LEFTOFFSET, 153, 15, "2/2");
+    M_DrawScrollPages(ID_MENU_LEFTOFFSET - 16, 153, 15, "2/2");
 }
 
 static void M_ID_ShimmeringHOM (int choice)
@@ -1805,11 +1797,6 @@ static void M_ID_FilmGrain (int choice)
 static void M_ID_MotionBlur (int choice)
 {
     post_motionblur = M_INT_Slider(post_motionblur, 0, 5, choice, false);
-}
-
-static void M_ID_DepthOfFieldBlur (int choice)
-{
-    post_dofblur ^= 1;
 }
 
 static void M_ScrollVideo (int choice)
@@ -6058,7 +6045,6 @@ static void M_ID_ApplyResetHook (void)
     post_vignette = 0;
     post_filmgrain = 0;
     post_motionblur = 0;
-    post_dofblur = 0;
 
     //
     // Display options

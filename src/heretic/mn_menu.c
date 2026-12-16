@@ -482,7 +482,6 @@ static void M_ID_VHSLineDistortion (int choice);
 static void M_ID_ScreenVignette (int choice);
 static void M_ID_FilmGrain (int choice);
 static void M_ID_MotionBlur (int choice);
-static void M_ID_DepthOfFieldBlur (int choice);
 
 static void M_ScrollVideo (int choice);
 
@@ -1209,7 +1208,6 @@ static MenuItem_t ID_Menu_Video_1[] = {
     { ITT_EMPTY,   NULL,                   NULL,              0, MENU_NONE },
     { ITT_EMPTY,   NULL,                   NULL,              0, MENU_NONE },
     { ITT_EMPTY,   NULL,                   NULL,              0, MENU_NONE },
-    { ITT_EMPTY,   NULL,                   NULL,              0, MENU_NONE },
     { ITT_LRFUNC2, "", /* SCROLLS PAGES */ M_ScrollVideo,     0, MENU_NONE },
 };
 
@@ -1343,7 +1341,7 @@ static void M_Draw_ID_Video_1 (void)
     }
 
     // < Scroll pages >
-    M_DrawScrollPages(ID_MENU_LEFTOFFSET - 16, 160, 14, "1/2");
+    M_DrawScrollPages(ID_MENU_LEFTOFFSET - 16, 150, 13, "1/2");
 }
 
 static void M_ID_TrueColorHook (void)
@@ -1529,12 +1527,11 @@ static MenuItem_t ID_Menu_Video_2[] = {
     { ITT_LRFUNC1, "SCREEN VIGNETTE",        M_ID_ScreenVignette,    0, MENU_NONE },
     { ITT_LRFUNC1, "FILM GRAIN",             M_ID_FilmGrain,         0, MENU_NONE },
     { ITT_LRFUNC1, "MOTION BLUR",            M_ID_MotionBlur,        0, MENU_NONE },
-    { ITT_LRFUNC2, "DEPTH OF FIELD BLUR",    M_ID_DepthOfFieldBlur,  0, MENU_NONE },
     { ITT_LRFUNC2, "", /* SCROLLS PAGES */   M_ScrollVideo,          0, MENU_NONE },
 };
 
 static Menu_t ID_Def_Video_2 = {
-    ID_MENU_LEFTOFFSET, ID_MENU_TOPOFFSET,
+    ID_MENU_LEFTOFFSET - 16, ID_MENU_TOPOFFSET,
     M_Draw_ID_Video_2,
     ITEMCOUNT(ID_Menu_Video_2), ID_Menu_Video_2,
     0,
@@ -1656,15 +1653,8 @@ static void M_Draw_ID_Video_2 (void)
                             post_motionblur ? cr[CR_GREEN_BRIGHT] : cr[CR_RED_BRIGHT],
                                 LINE_ALPHA(12));
 
-    // Depth if field blur
-    sprintf(str, post_dofblur ? "ON" : "OFF");
-    MN_DrTextAGlow(str, M_ItemRightAlign(str), 150,
-                        post_dofblur ? cr[CR_GREEN] : cr[CR_DARKRED],
-                            post_dofblur ? cr[CR_GREEN_BRIGHT] : cr[CR_RED_BRIGHT],
-                                LINE_ALPHA(13));
-
     // < Scroll pages >
-    M_DrawScrollPages(ID_MENU_LEFTOFFSET, 160, 14, "2/2");
+    M_DrawScrollPages(ID_MENU_LEFTOFFSET - 16, 150, 13, "2/2");
 }
 
 static void M_ID_ShimmeringHOM (int choice)
@@ -1715,15 +1705,10 @@ static void M_ID_MotionBlur (int choice)
     post_motionblur = M_INT_Slider(post_motionblur, 0, 5, choice, false);
 }
 
-static void M_ID_DepthOfFieldBlur (int choice)
-{
-    post_dofblur ^= 1;
-}
-
 static void M_ScrollVideo (int choice)
 {
     SetMenu(CurrentMenu == &ID_Def_Video_1 ? MENU_ID_VIDEO2 : MENU_ID_VIDEO1);
-    CurrentItPos = 14;
+    CurrentItPos = 13;
 }
 
 // -----------------------------------------------------------------------------
@@ -6066,7 +6051,6 @@ static void M_ID_ApplyResetHook (void)
     post_vignette = 0;
     post_filmgrain = 0;
     post_motionblur = 0;
-    post_dofblur = 0;
 
     //
     // Display options
