@@ -307,12 +307,24 @@ static void SendShortMsg(unsigned int delta_time, byte status, byte channel,
     WriteBuffer((byte *)&native_event, sizeof(native_event_t));
 }
 
+static void SendNOPMsg(unsigned int delta_time);
+
 // Writes a short MIDI message (from an event). Call this function from the MIDI
 // thread only, with exclusive access to shared resources.
 
 static void SendChannelMsg(unsigned int delta_time, const midi_event_t *event,
                            boolean use_param2)
 {
+    // [PN] At zero volume do not emit note-ons at all. Channel volume 0 is
+    // supposed to silence the synth, but a SysEx reset (GM/GS/XG) restores
+    // the default volume for a moment, and a stray note would then become
+    // audible. Skipping the note keeps playback silent regardless of it.
+    if (volume_factor == 0.0f && event->event_type == MIDI_EVENT_NOTE_ON)
+    {
+        SendNOPMsg(delta_time);
+        return;
+    }
+
     SendShortMsg(delta_time, event->event_type, event->data.channel.channel,
                  event->data.channel.param1,
                  use_param2 ? event->data.channel.param2 : 0);
@@ -1483,6 +1495,11 @@ static DWORD WINAPI PlayerProc(void)
                 StreamOut();
                 song.rpg_loop = IsRPGLoop();
                 win_midi_state = STATE_PLAYING;
+                // [PN] Re-send the channel volumes on the first buffer return.
+                // The SysEx reset above restores the device's default volume, and
+                // the CC7 messages sent right after it may be processed too early
+                // on devices that handle the reset asynchronously.
+                update_volume = true;
                 break;
 
             case STATE_SHUTDOWN:
