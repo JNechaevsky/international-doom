@@ -18,11 +18,13 @@
 
 #include <stdio.h>
 #include <stdlib.h>     // free, memset, realloc
+#include <math.h>
 
 #include "h2def.h"
 #include "doomkeys.h"
 #include "i_video.h"
 #include "i_system.h"
+#include "i_threads.h"
 #include "i_swap.h"
 #include "i_timer.h"
 #include "m_controls.h"
@@ -328,6 +330,9 @@ angle_t mapangle;
 static boolean mini_use_static_mapangle = false;
 static boolean mini_disable_edge_fade = false;
 static boolean drawing_minimap = false;
+
+// [PN] Column band owned by the current automap worker (whole view by default).
+static R_TLS int am_band_x0, am_band_x1;
 
 static void DrawWuLine(fline_t *fl, byte BaseColor);
 void AM_DrawDeathmatchStats(void);
@@ -1721,6 +1726,9 @@ static inline void PUTDOT_THICK(int x, int y, byte *cc)
 
     for (int nx = minx; nx <= maxx; ++nx)
     {
+        if ((unsigned int) (nx - am_band_x0) >= (unsigned int) (am_band_x1 - am_band_x0))
+            continue;
+
         const int dx  = nx - x;
         const int dx2 = dx * dx;
 
@@ -1833,6 +1841,9 @@ static inline void PUTDOT_THICK_BLEND(int x, int y, byte color, pixel_t fg, unsi
 
     for (int nx = minx; nx <= maxx; ++nx)
     {
+        if ((unsigned int) (nx - am_band_x0) >= (unsigned int) (am_band_x1 - am_band_x0))
+            continue;
+
         const int dx  = nx - x;
         const int dx2 = dx * dx;
 
@@ -1988,6 +1999,209 @@ static void AM_drawFline(fline_t * fl, int color)
 }
 
 // -----------------------------------------------------------------------------
+// AM_drawFline_Thick
+//  [PN] Trial thick smooth line: the segment is treated as a capsule (a disc
+//  swept along the segment). Every screen column is filled with one span and
+//  only the top/bottom boundary rows are alpha-blended, so each pixel is
+//  written exactly once.
+// -----------------------------------------------------------------------------
+
+static void AM_drawFline_Thick (fline_t *fl, byte BaseColor)
+{
+    int x0 = fl->a.x, y0 = fl->a.y;
+    int x1 = fl->b.x, y1 = fl->b.y;
+
+    // [PN] Work left to right.
+    if (x0 > x1)
+    {
+        int tmp = x0; x0 = x1; x1 = tmp;
+        tmp = y0; y0 = y1; y1 = tmp;
+    }
+
+    const int thick_setting = drawing_minimap ? automap_mini_thick : automap_thick;
+    int thickness = (thick_setting == 6) ? (vid_resolution >> 1) : thick_setting;
+
+    if (thickness <= 0)
+        return;
+
+    const pixel_t fg = pal_color[(int) BaseColor];
+
+    static const unsigned char fade_alpha[7] = {
+        255, 220, 180, 160, 120, 80, 40
+    };
+
+    const int fwm1 = f_w - 1;
+    const int fhm1 = f_h - 1;
+
+    const double R  = (double) thickness;
+    const double dx = (double) (x1 - x0);
+    const double dy = (double) (y1 - y0);
+    const double L2 = dx * dx + dy * dy;
+    const double RL = R * sqrt(L2);
+    const double invdx = (dx > 0.0) ? 1.0 / dx : 0.0;
+    const double invdy = (dy != 0.0) ? 1.0 / dy : 0.0;
+
+    int cx0 = x0 - thickness;
+    int cx1 = x1 + thickness;
+
+    if (cx0 < am_band_x0) cx0 = am_band_x0;
+    if (cx1 >= am_band_x1) cx1 = am_band_x1 - 1;
+    if (cx0 < 0) cx0 = 0;
+    if (cx1 > fwm1) cx1 = fwm1;
+
+    for (int x = cx0; x <= cx1; x++)
+    {
+        double lo = 1e9, hi = -1e9;
+
+        if (dx == 0.0)
+        {
+            // Vertical segment: a single column with rounded caps.
+            const double ex = (double) (x - x0);
+
+            if (ex * ex <= R * R)
+            {
+                const double e = sqrt(R * R - ex * ex);
+                const double ya = (y0 < y1 ? y0 : y1);
+                const double yb = (y0 < y1 ? y1 : y0);
+
+                lo = ya - e;
+                hi = yb + e;
+            }
+        }
+        else
+        {
+            // Round caps.
+            double ex = (double) (x - x0);
+
+            if (ex * ex <= R * R)
+            {
+                const double e = sqrt(R * R - ex * ex);
+
+                lo = y0 - e;
+                hi = y0 + e;
+            }
+
+            ex = (double) (x - x1);
+
+            if (ex * ex <= R * R)
+            {
+                const double e = sqrt(R * R - ex * ex);
+
+                if (y1 - e < lo) lo = y1 - e;
+                if (y1 + e > hi) hi = y1 + e;
+            }
+
+            // Body: the strip around the segment, clipped to its length.
+            if (x >= x0 && x <= x1)
+            {
+                const double fx = (double) (x - x0);
+                const double yc = y0 + fx * dy * invdx;
+                const double hh = RL * invdx;
+
+                double blo = yc - hh;
+                double bhi = yc + hh;
+
+                if (dy != 0.0)
+                {
+                    const double ta = y0 - fx * dx * invdy;
+                    const double tb = y0 + (L2 - fx * dx) * invdy;
+
+                    if (dy > 0.0)
+                    {
+                        if (ta > blo) blo = ta;
+                        if (tb < bhi) bhi = tb;
+                    }
+                    else
+                    {
+                        if (tb > blo) blo = tb;
+                        if (ta < bhi) bhi = ta;
+                    }
+                }
+
+                if (bhi > blo)
+                {
+                    if (blo < lo) lo = blo;
+                    if (bhi > hi) hi = bhi;
+                }
+            }
+        }
+
+        if (hi <= lo)
+            continue;
+
+        int row0 = (int) ceil(lo - 0.5);
+        int row1 = (int) floor(hi + 0.5);
+
+        if (row0 < 0) row0 = 0;
+        if (row1 > fhm1) row1 = fhm1;
+        if (row0 > row1)
+            continue;
+
+        const int flipx = drawing_minimap
+                        ? (gp_flip_levels ? (f_x + (f_w - 1 - x)) : (x + f_x))
+                        : flipscreenwidth[f_x + x];
+        pixel_t *pix = fb + flipx * SCREENHEIGHT + (f_y + row0);
+
+        int fade_x = 0;
+        if (!mini_disable_edge_fade)
+        {
+            if (x < 32) fade_x = (32 - x) >> 2;
+            else if (x > fwm1 - 32)
+            {
+                const int d = fwm1 - x;
+                if (d < 32) fade_x = (32 - d) >> 2;
+            }
+        }
+
+        for (int y = row0; y <= row1; y++, pix++)
+        {
+            const double top = ((double) y + 0.5 < hi) ? ((double) y + 0.5) : hi;
+            const double bot = ((double) y - 0.5 > lo) ? ((double) y - 0.5) : lo;
+            const double cov = top - bot;
+
+            if (cov <= 0.0)
+                continue;
+
+            int a = (int) (cov * 255.0 + 0.5);
+
+            if (a <= 0)
+                continue;
+
+            // [PN] On bright textured automap background, make AA fade stronger.
+            if (a < 255 && !automap_overlay && automap_textured_bg)
+            {
+                a = (a * 200 + 127) >> 8;
+                if (a == 0)
+                    continue;
+            }
+
+            if (!mini_disable_edge_fade)
+            {
+                int fade_y = 0;
+
+                if (y < 32) fade_y = (32 - y) >> 2;
+                else if (y > fhm1 - 32)
+                {
+                    const int d = fhm1 - y;
+                    if (d < 32) fade_y = (32 - d) >> 2;
+                }
+
+                int fade = fade_x + fade_y;
+                if (fade > 6) fade = 6;
+
+                a = (fade_alpha[fade] * a + 255) >> 8;
+            }
+
+            if (a >= 255)
+                *pix = fg;
+            else if (a > 0)
+                *pix = I_BlendOver_32(*pix, fg, (unsigned char) a);
+        }
+    }
+}
+
+
+// -----------------------------------------------------------------------------
 // DrawWuLine
 // [PN] Optimized and simplified DrawWuLine:
 // - Combined common operations and removed redundant code to reduce duplication.
@@ -1997,7 +2211,17 @@ static void AM_drawFline(fline_t * fl, int color)
 
 static void DrawWuLine (fline_t *fl, byte BaseColor)
 {
+    const int thick_setting = drawing_minimap ? automap_mini_thick : automap_thick;
+
+    // [PN] Trial: thick smooth lines are drawn as capsules (see below).
+    if (thick_setting)
+    {
+        AM_drawFline_Thick(fl, BaseColor);
+        return;
+    }
+
     int X0 = fl->a.x, Y0 = fl->a.y, X1 = fl->b.x, Y1 = fl->b.y;
+
     unsigned short IntensityShift, ErrorAdj, ErrorAcc;
     unsigned short ErrorAccTemp, Weighting, WeightingComplementMask;
     short DeltaX, DeltaY, Temp, XDir;
@@ -2104,6 +2328,135 @@ static void DrawWuLine (fline_t *fl, byte BaseColor)
 }
 
 // -----------------------------------------------------------------------------
+// Threaded wall drawing
+//  [PN] Wall segments are clipped on the main thread and recorded; the screen
+//  is then split into column bands, each drawn by one worker. A band only
+//  touches its own columns, so the result matches the single-threaded one.
+// -----------------------------------------------------------------------------
+
+#define AM_MAX_BANDS 48
+#define AM_BAND_WIDTH 128
+
+typedef struct
+{
+    int x0, y0, x1, y1;
+    int color;
+} am_seg_t;
+
+static am_seg_t *am_segs;
+static int      am_segs_count;
+static int      am_segs_cap;
+static boolean  am_recording;
+
+typedef struct
+{
+    int  x0, x1;        // local viewport columns [x0, x1)
+    int *segs;
+    int  count;
+    int  cap;
+} am_band_t;
+
+static am_band_t am_bands[AM_MAX_BANDS];
+static int       am_num_bands;
+static int       am_band_order[AM_MAX_BANDS];
+
+static void AM_drawWallBand (void *userdata, const int b0, const int b1)
+{
+    (void)userdata;
+
+    for (int k = b0; k < b1; k++)
+    {
+        const am_band_t *const band = &am_bands[am_band_order[k]];
+
+        am_band_x0 = band->x0;
+        am_band_x1 = band->x1;
+
+        for (int i = 0; i < band->count; i++)
+        {
+            const am_seg_t *const seg = &am_segs[band->segs[i]];
+            fline_t fl;
+
+            fl.a.x = seg->x0;
+            fl.a.y = seg->y0;
+            fl.b.x = seg->x1;
+            fl.b.y = seg->y1;
+
+            AM_drawFline(&fl, seg->color);
+        }
+    }
+}
+
+static void AM_bandAdd (const int band, const int seg)
+{
+    am_band_t *const b = &am_bands[band];
+
+    if (b->count == b->cap)
+    {
+        b->cap = b->cap ? b->cap * 2 : 256;
+        b->segs = I_Realloc(b->segs, (size_t)b->cap * sizeof(*b->segs));
+    }
+
+    b->segs[b->count++] = seg;
+}
+
+static void AM_drawRecordedWalls (void)
+{
+    int bw = AM_BAND_WIDTH;
+
+    if (bw < (f_w + AM_MAX_BANDS - 1) / AM_MAX_BANDS)
+        bw = (f_w + AM_MAX_BANDS - 1) / AM_MAX_BANDS;
+
+    am_num_bands = (f_w + bw - 1) / bw;
+
+    for (int b = 0; b < am_num_bands; b++)
+    {
+        am_bands[b].x0 = b * bw;
+        am_bands[b].x1 = MIN(f_w, (b + 1) * bw);
+        am_bands[b].count = 0;
+    }
+
+    for (int i = 0; i < am_segs_count; i++)
+    {
+        const am_seg_t *const seg = &am_segs[i];
+        int b0 = (seg->x0 < seg->x1 ? seg->x0 : seg->x1) / bw;
+        int b1 = (seg->x0 < seg->x1 ? seg->x1 : seg->x0) / bw;
+
+        if (b0 < 0)
+            b0 = 0;
+        if (b1 >= am_num_bands)
+            b1 = am_num_bands - 1;
+
+        for (int b = b0; b <= b1; b++)
+            AM_bandAdd(b, i);
+    }
+
+    // Heaviest bands first: keeps the tail short for the last worker.
+    for (int b = 0; b < am_num_bands; b++)
+        am_band_order[b] = b;
+
+    for (int i = 1; i < am_num_bands; i++)
+    {
+        const int key = am_band_order[i];
+        int j = i - 1;
+
+        while (j >= 0 && am_bands[am_band_order[j]].count < am_bands[key].count)
+        {
+            am_band_order[j + 1] = am_band_order[j];
+            j--;
+        }
+
+        am_band_order[j + 1] = key;
+    }
+
+    I_ThreadsRunRange(am_num_bands, 1, AM_drawWallBand, NULL);
+
+    // The main thread may have taken a band; restore the full range.
+    am_band_x0 = 0;
+    am_band_x1 = f_w;
+}
+
+
+// -----------------------------------------------------------------------------
 // AM_drawMline
 // Clip lines, draw visible parts of lines.
 // -----------------------------------------------------------------------------
@@ -2121,6 +2474,23 @@ static void AM_drawMline (mline_t *ml, int color)
             fl.a.y -= f_y;
             fl.b.x -= f_x;
             fl.b.y -= f_y;
+        }
+
+        if (am_recording)
+        {
+            if (am_segs_count == am_segs_cap)
+            {
+                am_segs_cap = am_segs_cap ? am_segs_cap * 2 : 4096;
+                am_segs = I_Realloc(am_segs, (size_t)am_segs_cap * sizeof(*am_segs));
+            }
+
+            am_segs[am_segs_count].x0 = fl.a.x;
+            am_segs[am_segs_count].y0 = fl.a.y;
+            am_segs[am_segs_count].x1 = fl.b.x;
+            am_segs[am_segs_count].y1 = fl.b.y;
+            am_segs[am_segs_count].color = color;
+            am_segs_count++;
+            return;
         }
 
         // draws it on frame buffer using fb coords
@@ -2205,6 +2575,11 @@ static void AM_drawWalls (void)
     for (int i = 0 ; i < numlines ; i++)
     {
         line_t *line = &lines[i];
+
+        // [PN] Skip lines that cannot be drawn before transforming them.
+        if (!(mapsco_cheating || (line->flags & ML_MAPPED) || plr->powers[pw_allmap]))
+            continue;
+
         l.a.x = line->v1->x >> FRACTOMAPBITS;
         l.a.y = line->v1->y >> FRACTOMAPBITS;
         l.b.x = line->v2->x >> FRACTOMAPBITS;
@@ -2794,12 +3169,26 @@ void AM_Drawer (void)
         AM_shadeBackground();
     }
 
-    if (am_grid)
-    {
-        AM_drawGrid();
-    }
+    am_band_x0 = 0;
+    am_band_x1 = f_w;
 
-    AM_drawWalls();
+    if (I_ThreadsNumThreads() > 1)
+    {
+        // [PN] Grid and walls are recorded together and drawn in bands.
+        am_segs_count = 0;
+        am_recording = true;
+        if (am_grid)
+            AM_drawGrid();
+        AM_drawWalls();
+        am_recording = false;
+        AM_drawRecordedWalls();
+    }
+    else
+    {
+        if (am_grid)
+            AM_drawGrid();
+        AM_drawWalls();
+    }
 
     // [PN] Tag highlight connectors, below the player arrow.
     AM_DrawHighlights();

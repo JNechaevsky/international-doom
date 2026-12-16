@@ -982,8 +982,9 @@ void R_RenderPlayerView (player_t *player)
 
     if (automapactive && !automap_overlay)
     {
+        // [PN] Only mark newly seen lines as mapped; the walls drawn by the
+        // BSP pass would be wiped by the automap clear anyway.
         R_RenderBSPNode(numnodes - 1);
-        R_DrawQueued();
         return;
     }
 

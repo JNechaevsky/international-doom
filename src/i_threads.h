@@ -71,3 +71,6 @@ extern void I_ThreadsReplay (const i_drawapply_t apply);
 
 typedef void (*i_threadsrange_t)(void *userdata, int start, int end);
 extern void I_ThreadsRunRange (const int count, const int chunk, i_threadsrange_t fn, void *userdata);
+
+// Number of threads the pool will use, the main thread included.
+extern int I_ThreadsNumThreads (void);

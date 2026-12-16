@@ -267,6 +267,11 @@ static int I_ThreadsDesiredThreads (void)
     return threads;
 }
 
+int I_ThreadsNumThreads (void)
+{
+    return I_ThreadsDesiredThreads();
+}
+
 
 // -----------------------------------------------------------------------------
 // I_ThreadsBegin
