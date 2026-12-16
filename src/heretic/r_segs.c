@@ -261,6 +261,10 @@ void R_RenderMaskedSegRange (const drawseg_t *const ds, int x1, int x2)
     job.scalestep = ds->scalestep;
     job.texturemid = dc_texturemid;
 
+    // [PN] Build the composite on the main thread: R_GenerateComposite()
+    // allocates from the zone and is not thread-safe.
+    R_GetColumnMod(texnum, 0);
+
     if (x2 - x1 + 1 >= 128)
         I_ThreadsRunRange(x2 - x1 + 1, 32, R_MaskedSegColumns, &job);
     else
