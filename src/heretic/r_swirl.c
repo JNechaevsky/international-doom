@@ -21,12 +21,15 @@
 
 // [crispy] adapted from smmu/r_ripple.c, by Simon Howard
 
+#include <stdlib.h>
 #include "tables.h"
 #include "i_system.h"
 #include "w_wad.h"
 #include "z_zone.h"
 #include "doomdef.h"
 #include "r_local.h"
+#include "i_threads.h"
+#include "id_vars.h"
 
 
 // swirl factors
@@ -40,251 +43,247 @@
 #define AMP2 2                          // [PN] Amplitude for the secondary distortion.
 #define SPEED 32                        // [PN] Speed of the wave distortion.
 
-// Classic SMMU swirling effect
-static int *offsets = NULL;             // [PN] Array to store offsets for all frames.
-static int *offset;                     // [PN] Current pointer to offsets for a specific frame.
-static int *offset_frames[SEQUENCE];    // [PN] Array of pointers to frame offsets.
+// [PN] Swirl animation precision: 1/256 of a fine angle unit and of a game tic.
+#define SWIRL_SCALE 256
 
-// Warping effect 1
-static int *offsets1 = NULL;
-static int *offset1;
-static int *offset_frames1[SEQUENCE];
+// [PN] Wrapped source coordinate mask for one 64x64 flat in 16.16 fixed.
+#define SWIRL_WRAP_MASK ((64 << FRACBITS) - 1)
 
-// Warping effect 2
-static int *offsets2 = NULL;
-static int *offset2;
-static int *offset_frames2[SEQUENCE];
-
-// Warping effect 3
-static int *offsets3 = NULL;
-static int *offset3;
-static int *offset_frames3[SEQUENCE];
-
-void R_InitDistortedFlats (void)
+static inline int R_SwirlSine (const int angle)
 {
-	if (!offsets)
-	{
-		// Classic SMMU swirling effect.
-		// ANIMATED: 65536, internal: -1
-		offsets = I_Realloc(offsets, SEQUENCE * FLATSIZE * sizeof(*offsets));
-		offset = offsets;
-
-		for (int i = 0; i < SEQUENCE; i++)
-		{
-			offset_frames[i] = offsets + i * FLATSIZE;
-
-			const int speed5 = i * SPEED * 5;
-			const int speed4 = i * SPEED * 4;
-
-			for (int x = 0; x < 64; x++)
-			{
-				for (int y = 0; y < 64; y++)
-				{
-                    // [PN] Calculate X distortion.
-                    const int sin1 = (y * SWIRLFACTOR + speed5 + 900) & FINEMASK;
-                    const int sin2 = (x * SWIRLFACTOR2 + speed4 + 300) & FINEMASK;
-
-                    int x1 = x + 128 + ((finesine[sin1] * AMP) >> FRACBITS)
-                                     + ((finesine[sin2] * AMP2) >> FRACBITS);
-                    x1 &= 63;
-
-                    // [PN] Calculate Y distortion (swapped x and y).                    
-                    const int sin3 = (x * SWIRLFACTOR + speed5 + 900) & FINEMASK;
-                    const int sin4 = (y * SWIRLFACTOR2 + speed4 + 300) & FINEMASK;
-
-                    int y1 = y + 128 + ((finesine[sin3] * AMP) >> FRACBITS)
-                                     + ((finesine[sin4] * AMP2) >> FRACBITS);
-                    y1 &= 63;
-
-					offset_frames[i][(y << 6) + x] = (y1 << 6) + x1;
-				}
-			}
-		}
-
-        // [PN] Warping effect 1, more uniform. Used for slime and blood.
-        // ANIMATED: 65537, internal: -2.
-        offsets1 = I_Realloc(offsets1, SEQUENCE * FLATSIZE * sizeof(*offsets1));
-        offset1 = offsets1;
-
-        for (int i = 0; i < SEQUENCE; i++)
-        {
-            offset_frames1[i] = offsets1 + i * FLATSIZE;
-
-            const int phase_scale = i * (SPEED * FINEANGLES) / SEQUENCE / 8 /* Slow down factor */;
-
-            for (int y = 0; y < 64; y++)
-            {
-                for (int x = 0; x < 64; x++)
-                {
-                    const int u = (x + ((finesine[(y * SWIRLFACTOR + phase_scale) & FINEMASK] * 3) >> FRACBITS)) & 63;
-                    const int v = (y + ((finesine[(x * SWIRLFACTOR2 + (phase_scale >> 1)) & FINEMASK] * 3) >> FRACBITS)) & 63;
-
-                    offset_frames1[i][(y << 6) + x] = (v << 6) + u;
-                }
-            }
-        }
-
-        // [JN] Warping effect 2, less uniform. Used for lava.
-        // ANIMATED: 65538, internal: -3.
-        offsets2 = I_Realloc(offsets2, SEQUENCE * FLATSIZE * sizeof(*offsets2));
-        offset2 = offsets2;
-
-        for (int i = 0; i < SEQUENCE; i++)
-        {
-            offset_frames2[i] = offsets2 + i * FLATSIZE;
-
-            const int speed = i >> 1;
-
-            for (int y = 0; y < 64; y++)
-            {
-                for (int x = 0; x < 64; x++)
-                {
-                    const int warp_x = (x + ((finesine[(((y + speed) & 63) << 6) + x] * 8) >> FRACBITS)) & 63;
-                    const int warp_y = (y + ((finesine[(((x + speed) & 63) << 6) + y] * 8) >> FRACBITS)) & 63;
-
-                    offset_frames2[i][(y << 6) + x] = (warp_y << 6) + warp_x;
-                }
-            }
-        }
-
-        // [JN] Warping effect 3, weak diagonal effect. Used for sludge.
-        // ANIMATED: 65539, internal: -4.
-        offsets3 = I_Realloc(offsets3, SEQUENCE * FLATSIZE * sizeof(*offsets3));
-        offset3 = offsets3;
-
-        for (int i = 0; i < SEQUENCE; i++)
-        {
-            offset_frames3[i] = offsets3 + i * FLATSIZE;
-
-            const int speed_term = i * (SPEED << 1);
-
-            for (int x = 0; x < 64; x++)
-            {
-                for (int y = 0; y < 64; y++)
-                {
-                    const int wave = ((x + y) * SWIRLFACTOR + speed_term) & FINEMASK;
-                    const int dx = (finesine[wave] * AMP) >> FRACBITS;
-                    const int dy = (finecosine[wave] * AMP2) >> FRACBITS;
- 
-                    const int x1 = (x + dx) & 63;
-                    const int y1 = (y + dy) & 63;
- 
-                    offset_frames3[i][(y << 6) + x] = (y1 << 6) + x1;
-                }
-            }
-        }
-	}
+    return finesine[(angle & (FINEMASK * SWIRL_SCALE)) >> 8];
 }
+
+static inline int R_SwirlCosine (const int angle)
+{
+    return finecosine[(angle & (FINEMASK * SWIRL_SCALE)) >> 8];
+}
+
+// [PN] Builders fill the source coordinates (16.16 fixed, wrapped) of every texel.
+
+// Classic SMMU swirling effect.
+static void R_SwirlOffsets (const int time, int *const sx, int *const sy)
+{
+    const int speed5 = time * (SPEED * 5);
+    const int speed4 = time * (SPEED * 4);
+
+    for (int y = 0; y < 64; y++)
+    {
+        for (int x = 0; x < 64; x++)
+        {
+            const int sin1 = y * SWIRLFACTOR * SWIRL_SCALE + speed5 + 900 * SWIRL_SCALE;
+            const int sin2 = x * SWIRLFACTOR2 * SWIRL_SCALE + speed4 + 300 * SWIRL_SCALE;
+            const int sin3 = x * SWIRLFACTOR * SWIRL_SCALE + speed5 + 900 * SWIRL_SCALE;
+            const int sin4 = y * SWIRLFACTOR2 * SWIRL_SCALE + speed4 + 300 * SWIRL_SCALE;
+
+            const int dx = R_SwirlSine(sin1) * AMP + R_SwirlSine(sin2) * AMP2;
+            const int dy = R_SwirlSine(sin3) * AMP + R_SwirlSine(sin4) * AMP2;
+
+            const int idx = (y << 6) + x;
+            sx[idx] = (((x + 128) << FRACBITS) + dx) & SWIRL_WRAP_MASK;
+            sy[idx] = (((y + 128) << FRACBITS) + dy) & SWIRL_WRAP_MASK;
+        }
+    }
+}
+
+// Warping effect 1, more uniform. Used for slime and blood.
+static void R_Warp1Offsets (const int time, int *const sx, int *const sy)
+{
+    const int phase_scale = time * (SPEED * FINEANGLES / SEQUENCE / 8);
+    const int phase_scale_half = time * (SPEED * FINEANGLES / SEQUENCE / 16);
+
+    for (int y = 0; y < 64; y++)
+    {
+        for (int x = 0; x < 64; x++)
+        {
+            const int u = R_SwirlSine(y * SWIRLFACTOR * SWIRL_SCALE + phase_scale) * 3;
+            const int v = R_SwirlSine(x * SWIRLFACTOR2 * SWIRL_SCALE + phase_scale_half) * 3;
+
+            const int idx = (y << 6) + x;
+            sx[idx] = ((x << FRACBITS) + u) & SWIRL_WRAP_MASK;
+            sy[idx] = ((y << FRACBITS) + v) & SWIRL_WRAP_MASK;
+        }
+    }
+}
+
+// Warping effect 2. Used for lava.
+// [PN] Quake-style warping: three travelling diagonal waves per axis. Spatial
+// frequencies are multiples of 128 so the field tiles over 64 texels, and time
+// rates are multiples of 32 so 256 tics (SEQUENCE) wrap without a jump.
+static void R_Warp2Offsets (const int time, int *const sx, int *const sy)
+{
+    const int t1 = time * 32;
+    const int t2 = time * 64;
+    const int t3 = time * 96;
+
+    for (int y = 0; y < 64; y++)
+    {
+        for (int x = 0; x < 64; x++)
+        {
+            // [PN] Amplitudes: 2.4 / 1.6 / 1.6 texels (calmer than water).
+            const int dx = (R_SwirlSine(x * 128 * SWIRL_SCALE + y * 128 * SWIRL_SCALE + t1) * 12
+                          + R_SwirlSine(x * 256 * SWIRL_SCALE - y * 128 * SWIRL_SCALE + t2) * 8
+                          + R_SwirlSine(x * 128 * SWIRL_SCALE - y * 256 * SWIRL_SCALE + t3) * 8) / 5;
+            const int dy = (R_SwirlSine(y * 128 * SWIRL_SCALE - x * 128 * SWIRL_SCALE + t1) * 12
+                          + R_SwirlSine(x * 128 * SWIRL_SCALE + y * 256 * SWIRL_SCALE + t2) * 8
+                          + R_SwirlSine(x * 256 * SWIRL_SCALE + y * 128 * SWIRL_SCALE + t3) * 8) / 5;
+
+            const int idx = (y << 6) + x;
+            sx[idx] = ((x << FRACBITS) + dx) & SWIRL_WRAP_MASK;
+            sy[idx] = ((y << FRACBITS) + dy) & SWIRL_WRAP_MASK;
+        }
+    }
+}
+
+// Warping effect 3, weak diagonal effect. Used for sludge.
+static void R_Warp3Offsets (const int time, int *const sx, int *const sy)
+{
+    const int speed_term = time * (SPEED << 1);
+
+    for (int y = 0; y < 64; y++)
+    {
+        for (int x = 0; x < 64; x++)
+        {
+            const int wave = (x + y) * SWIRLFACTOR * SWIRL_SCALE + speed_term;
+            const int dx = R_SwirlSine(wave) * AMP;
+            const int dy = R_SwirlCosine(wave) * AMP2;
+
+            const int idx = (y << 6) + x;
+            sx[idx] = ((x << FRACBITS) + dx) & SWIRL_WRAP_MASK;
+            sy[idx] = ((y << FRACBITS) + dy) & SWIRL_WRAP_MASK;
+        }
+    }
+}
+
+// [PN] Nearest-texel sampling: the distortion only moves texels, the colour
+// of every pixel is left completely untouched.
+static inline byte R_SwirlSample (const byte *const flat, const int sx, const int sy)
+{
+    const int x = ((sx + (1 << (FRACBITS - 1))) >> FRACBITS) & 63;
+    const int y = ((sy + (1 << (FRACBITS - 1))) >> FRACBITS) & 63;
+
+    return flat[(y << 6) + x];
+}
+
+// -----------------------------------------------------------------------------
+// [PN] Precomputed sub-tic animation tables.
+//
+// Every flat is baked into SWIRL_SUBFRAMES images per game tic, so rendering
+// only picks a ready 64x64 image and does no maths per frame. Tables are built
+// in parallel at program start (see R_PrecomputeSwirlFlat).
+// -----------------------------------------------------------------------------
+
+#define SWIRL_SUBFRAMES 16
+
+#define SWIRL_STATES (SEQUENCE * SWIRL_SUBFRAMES)
+
+typedef void (*swirl_build_t)(int time, int *sx, int *sy);
+
+typedef struct
+{
+    int   flatnum;
+    byte *table;                        // [SWIRL_STATES][FLATSIZE]
+} swirl_table_t;
+
+typedef struct
+{
+    swirl_table_t *flats;
+    int            numflats;
+} swirl_effect_t;
+
+typedef struct
+{
+    byte         *table;
+    const byte   *normalflat;
+    swirl_build_t build;
+} swirl_build_job_t;
+
+static void R_BuildSwirlTable (void *const userdata, const int first, const int last)
+{
+    const swirl_build_job_t *const job = (const swirl_build_job_t *)userdata;
+    int sx[FLATSIZE], sy[FLATSIZE];
+
+    for (int state = first; state < last; state++)
+    {
+        // Time in 1/256 tic units: midpoint of the state's sub-tic slot.
+        const int time = state * (256 / SWIRL_SUBFRAMES) + (128 / SWIRL_SUBFRAMES);
+
+        job->build(time, sx, sy);
+
+        byte *const out = job->table + (size_t)state * FLATSIZE;
+        for (int i = 0; i < FLATSIZE; i++)
+            out[i] = R_SwirlSample(job->normalflat, sx[i], sy[i]);
+    }
+}
+
+// [PN] Current state index: level time plus the fractional tic time.
+// The fractional value keeps its last setting while the game is paused, so
+// the liquid stands still instead of jumping.
+static inline int R_SwirlState (void)
+{
+    static fixed_t frac = 0;
+
+    if (vid_uncapped_fps && realleveltime > oldleveltime)
+        frac = fractionaltic;
+
+    return (leveltime & (SEQUENCE - 1)) * SWIRL_SUBFRAMES + (frac >> 12);
+}
+
+static byte *R_SwirlTable (swirl_effect_t *const effect, const int flatnum,
+                           const swirl_build_t build)
+{
+    for (int i = 0; i < effect->numflats; i++)
+    {
+        if (effect->flats[i].flatnum == flatnum)
+            return effect->flats[i].table + R_SwirlState() * FLATSIZE;
+    }
+
+    const byte *const normalflat = (const byte *)W_CacheLumpNumAsRaw(flatnum, PU_STATIC);
+
+    effect->flats = I_Realloc(effect->flats, (effect->numflats + 1) * sizeof(*effect->flats));
+    swirl_table_t *const entry = &effect->flats[effect->numflats++];
+    entry->flatnum = flatnum;
+    entry->table = malloc((size_t)SWIRL_STATES * FLATSIZE);
+
+    swirl_build_job_t job = { entry->table, normalflat, build };
+    I_ThreadsRunRange(SWIRL_STATES, 128, R_BuildSwirlTable, &job);
+
+    W_ReleaseLumpNum(flatnum);
+
+    return entry->table + R_SwirlState() * FLATSIZE;
+}
+
+static swirl_effect_t swirl_effects[4];
 
 byte *R_SwirlingFlat (int flatnum)
 {
-	static int swirltic = -1;
-	static int swirlflat = -1;
-	static byte distortedflat[FLATSIZE];
-
-	if (swirltic != leveltime)
-	{
-		offset = offset_frames[leveltime & (SEQUENCE - 1)];
-
-		swirltic = leveltime;
-		swirlflat = -1;
-	}
-
-	if (swirlflat != flatnum)
-	{
-		const char *normalflat = W_CacheLumpNumAsRaw(flatnum, PU_STATIC);
-
-        // [PN] Loop through each pixel and apply the distortion.
-		for (int i = 0; i < FLATSIZE; i++)
-			distortedflat[i] = normalflat[offset[i]];
-
-		W_ReleaseLumpNum(flatnum);
-		swirlflat = flatnum;
-	}
-
-	return distortedflat;
+    return R_SwirlTable(&swirl_effects[0], flatnum, R_SwirlOffsets);
 }
 
 byte *R_WarpingFlat1 (int flatnum)
 {
-    static int swirltic = -1;
-    static int swirlflat = -1;
-    static byte distortedflat[FLATSIZE];
-
-    if (swirltic != leveltime)
-    {
-        offset1 = offset_frames1[leveltime & (SEQUENCE - 1)];
-        swirltic = leveltime;
-        swirlflat = -1;
-    }
-
-    if (swirlflat != flatnum)
-    {
-        const char *normalflat = W_CacheLumpNumAsRaw(flatnum, PU_STATIC);
-
-        // [PN] Loop through each pixel and apply the distortion.
-        for (int i = 0; i < FLATSIZE; i++)
-            distortedflat[i] = normalflat[offset1[i]];
-
-        W_ReleaseLumpNum(flatnum);
-        swirlflat = flatnum;
-    }
-
-    return distortedflat;
+    return R_SwirlTable(&swirl_effects[1], flatnum, R_Warp1Offsets);
 }
 
 byte *R_WarpingFlat2 (int flatnum)
 {
-    static int swirltic = -1;
-    static int swirlflat = -1;
-    static byte distortedflat[FLATSIZE];
-
-    if (swirltic != leveltime)
-    {
-        offset2 = offset_frames2[leveltime & (SEQUENCE - 1)];
-        swirltic = leveltime;
-        swirlflat = -1;
-    }
-
-    if (swirlflat != flatnum)
-    {
-        const char *normalflat = W_CacheLumpNumAsRaw(flatnum, PU_STATIC);
-
-        // [PN] Loop through each pixel and apply the distortion.
-        for (int i = 0; i < FLATSIZE; i++)
-            distortedflat[i] = normalflat[offset2[i]];
-
-        W_ReleaseLumpNum(flatnum);
-        swirlflat = flatnum;
-    }
-
-    return distortedflat;
+    return R_SwirlTable(&swirl_effects[2], flatnum, R_Warp2Offsets);
 }
 
 byte *R_WarpingFlat3 (int flatnum)
 {
-    static int swirltic = -1;
-    static int swirlflat = -1;
-    static byte distortedflat[FLATSIZE];
+    return R_SwirlTable(&swirl_effects[3], flatnum, R_Warp3Offsets);
+}
 
-    if (swirltic != leveltime)
+// [PN] Precompute the animation table of one swirling flat up-front.
+void R_PrecomputeSwirlFlat (const int flatnum, const int effect)
+{
+    switch (effect)
     {
-        offset3 = offset_frames3[leveltime & (SEQUENCE - 1)];
-        swirltic = leveltime;
-        swirlflat = -1;
+        case 1: R_SwirlTable(&swirl_effects[0], flatnum, R_SwirlOffsets); break;
+        case 2: R_SwirlTable(&swirl_effects[1], flatnum, R_Warp1Offsets); break;
+        case 3: R_SwirlTable(&swirl_effects[2], flatnum, R_Warp2Offsets); break;
+        case 4: R_SwirlTable(&swirl_effects[3], flatnum, R_Warp3Offsets); break;
+        default: break;
     }
-
-    if (swirlflat != flatnum)
-    {
-        const char *normalflat = W_CacheLumpNumAsRaw(flatnum, PU_STATIC);
-
-        // [PN] Loop through each pixel and apply the distortion.
-        for (int i = 0; i < FLATSIZE; i++)
-            distortedflat[i] = normalflat[offset3[i]];
-
-        W_ReleaseLumpNum(flatnum);
-        swirlflat = flatnum;
-    }
-
-    return distortedflat;
 }

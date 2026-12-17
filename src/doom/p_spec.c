@@ -396,7 +396,6 @@ static animdef_t *ParseANIMDEFS(const animdef_t *prefix)
 void P_InitPicAnims (void)
 {
     int		i;
-    boolean init_swirl = false;
 
     // [crispy] add support for ANIMATED lumps
     // [PN] Animation source priority: ANIMDEFS (Hexen/ZDoom text, merged over
@@ -462,12 +461,8 @@ void P_InitPicAnims (void)
 	lastanim->speed = from_lump ? LONG(animdefs[i].speed) : animdefs[i].speed;
 
 	// [crispy] add support for SMMU swirling flats
-	if (lastanim->speed > 65535 || lastanim->numpics == 1)
-	{
-		init_swirl = true;
-	}
-	else
-	if (lastanim->numpics < 2)
+	if (!(lastanim->speed > 65535 || lastanim->numpics == 1)
+	    && lastanim->numpics < 2)
 	{
 	    // [crispy] make non-fatal, skip invalid animation sequences
 	    fprintf (stderr, "P_InitPicAnims: bad cycle from %s to %s\n",
@@ -483,9 +478,21 @@ void P_InitPicAnims (void)
 	W_ReleaseLumpName("ANIMATED");
     }
 
-    if (init_swirl)
+
+    // [PN] Precompute swirling animation tables for every swirling flat.
+    for (anim_t *anim = anims; anim < lastanim; anim++)
     {
-	R_InitDistortedFlats();
+        if (anim->speed > 65535 || anim->numpics == 1)
+        {
+            const int effect = anim->speed == 65537 ? 2 :
+                               anim->speed == 65538 ? 3 :
+                               anim->speed == 65539 ? 4 : 1;
+
+            for (i = anim->basepic; i < anim->basepic + anim->numpics; i++)
+            {
+                R_PrecomputeSwirlFlat(firstflat + i, effect);
+            }
+        }
     }
 }
 

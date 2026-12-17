@@ -628,7 +628,7 @@ void R_DrawQueued (void);
 // R_SWIRL
 // -----------------------------------------------------------------------------
 
-extern void  R_InitDistortedFlats (void);
+extern void  R_PrecomputeSwirlFlat (const int flatnum, const int effect);
 extern byte *R_SwirlingFlat (int flatnum);
 extern byte *R_WarpingFlat1 (int flatnum);
 extern byte *R_WarpingFlat2 (int flatnum);

@@ -564,12 +564,19 @@ void P_InitFTAnims(void)
     }
     SC_Close();
 
-    // [JN] Initialize swirling surfaces.
-    R_InitDistortedFlats();
     // [JN] Predefine flat names to avoid extra hitting of R_FlatNumForName.
     x_001 = R_FlatNumForName("x_001");
     x_005 = R_FlatNumForName("x_005");
     x_009 = R_FlatNumForName("x_009");
+
+    // [PN] Precompute swirling animation tables up-front (same mapping as
+    // P_AnimateSurfaces: x_001 -> Warp 2, x_005 -> Swirl, x_009 -> Warp 3).
+    if (vis_swirling_liquids)
+    {
+        R_PrecomputeSwirlFlat(firstflat + x_001, 3);
+        R_PrecomputeSwirlFlat(firstflat + x_005, 1);
+        R_PrecomputeSwirlFlat(firstflat + x_009, 4);
+    }
 }
 
 //==========================================================================
