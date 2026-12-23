@@ -233,7 +233,7 @@ static swirl_table_t *R_AddSwirlTable (swirl_effect_t *const effect, const int f
 typedef struct
 {
     swirl_table_t **entries;
-    const byte    **normalflats;
+    byte          **normalflats;
     int             count;
     swirl_build_t   build;
 } swirl_group_job_t;
@@ -269,7 +269,7 @@ static byte *R_SwirlTable (swirl_effect_t *const effect, const int flatnum)
 
     // Not precomputed (should not happen): build a single-flat table now.
     swirl_table_t *entry = R_AddSwirlTable(effect, flatnum);
-    const byte *normalflat = (const byte *)W_CacheLumpNumAsRaw(flatnum, PU_STATIC);
+    byte *normalflat = (byte *)W_CacheLumpNumAsRaw(flatnum, PU_STATIC);
     swirl_group_job_t job = { &entry, &normalflat, 1, effect->build };
     I_ThreadsRunRange(SWIRL_STATES, 128, R_BuildSwirlGroup, &job);
     W_ReleaseLumpNum(flatnum);
@@ -354,7 +354,7 @@ void R_PrecomputeSwirlFlats (void)
         eff->flats = I_Realloc(eff->flats, (base + n) * sizeof(*eff->flats));
 
         swirl_table_t **entries = malloc(n * sizeof(*entries));
-        const byte **normalflats = malloc(n * sizeof(*normalflats));
+        byte **normalflats = malloc(n * sizeof(*normalflats));
 
         for (int i = 0; i < n; i++)
         {
@@ -362,7 +362,7 @@ void R_PrecomputeSwirlFlats (void)
             entry->flatnum = eff->pending[i];
             entry->table = malloc((size_t)SWIRL_STATES * FLATSIZE);
             entries[i] = entry;
-            normalflats[i] = (const byte *)W_CacheLumpNumAsRaw(eff->pending[i], PU_STATIC);
+            normalflats[i] = W_CacheLumpNumAsRaw(eff->pending[i], PU_STATIC);
         }
 
         eff->numflats += n;

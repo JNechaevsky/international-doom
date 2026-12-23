@@ -60,7 +60,7 @@ static R_TLS size_t num_vissprite, num_vissprite_alloc, num_vissprite_ptrs; // k
 static R_TLS vissprite_t *vissprites, **vissprite_ptrs;                     // killough
 
 // [PN] Slab contexts: pinned sprite patches, filled once on main, read-only in workers.
-static const void **slab_sprpatch;
+static void **slab_sprpatch;
 static int slab_sprpatch_num;
 
 typedef struct drawseg_xrange_item_s
@@ -629,7 +629,7 @@ void R_DrawMaskedColumnClipped (const column_t *const column,
     int64_t topscreen;    // [crispy] 64-bit integer math
     int64_t bottomscreen; // [crispy] 64-bit integer math
     fixed_t basetexturemid;
-    int     top = -1;
+    int     tex_top = -1;
 
     // [PN] Cache global variables to reduce memory access latency
     const byte *cur_column = (const byte *)column;
@@ -716,17 +716,17 @@ void R_DrawMaskedColumnClipped (const column_t *const column,
         }
 
         // [crispy] support for DeePsea tall patches
-        if (col->topdelta <= top)
+        if (col->topdelta <= tex_top)
         {
-            top += col->topdelta;
+            tex_top += col->topdelta;
         }
         else
         {
-            top = col->topdelta;
+            tex_top = col->topdelta;
         }
 
         // [PN] Calculate screen coordinates using cached scale
-        int64_t scale_top = (int64_t)l_scale * top;
+        int64_t scale_top = (int64_t)l_scale * tex_top;
         topscreen = l_sprtopscreen + scale_top;
         bottomscreen = topscreen + (int64_t)l_scale * col->length;
 
@@ -741,7 +741,7 @@ void R_DrawMaskedColumnClipped (const column_t *const column,
                 sprun[sprun_count].yl = yl;
                 sprun[sprun_count].yh = yh;
                 sprun[sprun_count].src = cur_column + 3;
-                sprun[sprun_count].texmid = basetexturemid - (top << FRACBITS);
+                sprun[sprun_count].texmid = basetexturemid - (tex_top << FRACBITS);
                 sprun_count++;
             }
             else
@@ -771,7 +771,7 @@ void R_DrawMaskedColumnClipped (const column_t *const column,
             dc_yl = yl;
             dc_yh = yh;
             dc_source = (byte *)col + 3;
-            dc_texturemid = basetexturemid - (top << FRACBITS);
+            dc_texturemid = basetexturemid - (tex_top << FRACBITS);
 
             // Drawn by either R_DrawColumn or (SHADOW) R_DrawFuzzColumn.
             drawfunc();

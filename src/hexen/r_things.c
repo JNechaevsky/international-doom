@@ -64,7 +64,7 @@ static R_TLS size_t num_vissprite, num_vissprite_alloc, num_vissprite_ptrs; // k
 static R_TLS vissprite_t *vissprites, **vissprite_ptrs;                     // killough
 
 // [PN] Slab contexts: pinned sprite patches, filled once on main, read-only in workers.
-static const void **slab_sprpatch;
+static void **slab_sprpatch;
 static int slab_sprpatch_num;
 
 typedef struct drawseg_xrange_item_s

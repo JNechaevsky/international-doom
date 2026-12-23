@@ -478,7 +478,7 @@ typedef struct
     int             texnum;
 } r_columnmap_t;
 
-extern void R_InitColumnMap (int tex, r_columnmap_t *map);
+extern void R_InitColumnMap (int tex, r_columnmap_t *const map);
 
 // Sprite....
 extern int  firstspritelump;

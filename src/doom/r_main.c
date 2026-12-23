@@ -984,8 +984,6 @@ static void R_SetupFrame (player_t *const player)
 // K=1 is a full-width serial slab used on small views and low thread counts.
 // -----------------------------------------------------------------------------
 
-extern int skytexture_r1, skytexture_r2, skytexture_r3; // r_plane.c
-extern boolean have_remaster_sky;
 extern int numtextures; // r_data.c
 
 static i_slabctx_t r_slabctx[I_SLAB_MAX];

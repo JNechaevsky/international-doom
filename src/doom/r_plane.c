@@ -84,7 +84,7 @@ fixed_t swirlCoord_x;
 fixed_t swirlCoord_y;
 
 // [PN] Slab contexts: pin every flat on main so workers never enter the zone.
-static const byte **slab_flats;
+static byte **slab_flats;
 static int          slab_flats_num;
 
 void R_SlabPinFlats (void)
