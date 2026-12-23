@@ -3380,6 +3380,32 @@ void I_StartDisplay(void) // [crispy]
     }
 }
 
+// [PN] Current display refresh rate, or 0 if it cannot be determined. Re-read
+// once per second so a monitor or mode change is noticed; used by view
+// smoothing to stay off on 60 Hz displays even when vsync is disabled and
+// frames are rendered faster than the display.
+
+int I_GetDisplayRefreshRate (void)
+{
+    static int display = -1;
+    static uint64_t last_check;
+    static int refresh;
+
+    const uint64_t now = I_GetTimeUS();
+
+    if (display != vid_video_display || now - last_check >= 1000000)
+    {
+        SDL_DisplayMode mode;
+
+        display = vid_video_display;
+        last_check = now;
+        refresh = (SDL_GetCurrentDisplayMode(display, &mode) == 0)
+                ? mode.refresh_rate : 0;
+    }
+
+    return refresh;
+}
+
 
 // -----------------------------------------------------------------------------
 // Shutdown

@@ -28,6 +28,7 @@
 #include "d_event.h"
 #include "i_input.h"
 #include "i_timer.h" // [crispy]
+#include "i_video.h" // [PN] display refresh for view smoothing
 #include "m_argv.h"
 #include "m_config.h"
 #include "m_fixed.h" // [crispy]
@@ -511,11 +512,19 @@ void I_ReadMouseUncapped(void)
 // [PN] Time constant of the frame-rate view smoothing, in milliseconds.
 #define VIEW_SMOOTH_MS 10.0
 
+// [PN] View smoothing is only useful on high-refresh displays: below this
+// refresh rate, or when frames take this long (~110 fps and below), its lag
+// is more noticeable than the uneven mouse reports it hides.
+#define VIEW_SMOOTH_MIN_REFRESH 110
+#define VIEW_SMOOTH_MAX_DT_MS   9.0
+
 // -----------------------------------------------------------------------------
 // I_SmoothViewAngle
 //  [PN] Mouse reports arrive unevenly, so the raw per-frame turn would step the
-//  camera unevenly at speed. Follow the target angle instead, with a short
-//  time constant: small lag, but even motion.
+//  camera unevenly at speed. On a high-refresh display, follow the target angle
+//  instead, with a short time constant: small lag, but even motion. On a
+//  low-refresh display, or at low frame rates, use the raw angle: the display
+//  cadence already paces the motion, and any smoothing only adds latency.
 // -----------------------------------------------------------------------------
 
 // [PN] Frame-rate view smoothing state. Kept at file scope so a level load
@@ -565,8 +574,12 @@ angle_t I_SmoothViewAngle (const angle_t target)
 
     smooth_lastus = now;
 
-    // A long gap means a pause or a menu: snap, do not chase.
-    if (dt <= 0.0 || dt >= 100.0)
+    // Low refresh rate or slow frames: the display itself paces the view; a
+    // 10 ms low-pass filter only adds visible latency to fast polling. This
+    // also snaps after a pause or menu, and keeps 60 Hz laptops responsive
+    // even with vsync disabled (their display refresh is still 60 Hz).
+    if (dt <= 0.0 || dt >= VIEW_SMOOTH_MAX_DT_MS
+        || I_GetDisplayRefreshRate() < VIEW_SMOOTH_MIN_REFRESH)
     {
         smooth_lag = 0.0;
 
