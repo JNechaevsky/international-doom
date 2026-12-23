@@ -71,6 +71,7 @@ typedef enum
     ITT_LRFUNC2,    // Multichoice function: decrease by wheel up, increase by wheel down
     ITT_SETMENU,
     ITT_SLDR,       // Slider line.
+    ITT_INPT,       // Numeric value: wheel/arrows step, Enter/click types.
     ITT_INERT
 } ItemType_t;
 
@@ -115,6 +116,17 @@ typedef enum
     MENU_NONE
 } MenuType_t;
 
+// [PN] Numeric value description for ITT_INPT menu items.
+// Note: the item's routine must treat option -1 as "value was typed in",
+// i.e. clamp/normalize *value and apply side effects without toggling anything.
+typedef struct
+{
+    int *value;          // Variable edited by the text input.
+    int  min;            // Lowest accepted value.
+    int  max;            // Highest accepted value.
+    const int *enabled;  // Optional: editing needs this to be non-zero.
+} MenuInput_t;
+
 typedef struct
 {
     ItemType_t type;
@@ -123,11 +135,34 @@ typedef struct
     int choice;
     MenuType_t menu;
     short tics;  // [JN] Menu item timer for glowing effect.
+    const MenuInput_t *input;  // [PN] Numeric input description, ITT_INPT only.
 } MenuItem_t;
 
 // [JN] Small cursor timer for glowing effect.
 static short   cursor_tics = 0;
 static boolean cursor_direction = false;
+
+// [PN] Numeric text input state for ITT_INPT menu items.
+static boolean numInputEnter;             // Editing is in progress.
+static int     numInputItem = -1;         // Item being edited.
+static int     numInputLength;            // Number of typed digits.
+static int     numInputMaxLength;         // Digit limit, from MenuInput_t::max.
+static char    numInputString[16];        // Typed digits.
+static const MenuInput_t *numInputDesc;   // Value and limits of the edited item.
+
+static const MenuInput_t M_ID_LimitFPS_Input = { &vid_fpslimit, 0, 500, &vid_uncapped_fps };
+static const MenuInput_t M_ID_MenuBgShading_Input = { &dp_menu_shading, 0, 12, NULL };
+static const MenuInput_t M_ID_SFXChannels_Input = { &snd_channels, 2, 16, NULL };
+static const MenuInput_t M_ID_Controls_Acceleration_Input = { &mouse_xy_acceleration, 0, 100, NULL };
+static const MenuInput_t M_ID_Controls_StrafeDivisor_Input = { &mouse_strafe_divisor, 1, 255, NULL };
+static const MenuInput_t M_ID_Automap_Shading_Input = { &automap_shading, 0, 12, NULL };
+static const MenuInput_t M_ID_FOV_Input = { &vid_fov, 70, 150, NULL };
+static const MenuInput_t M_ID_Automap_MiniShading_Input = { &automap_mini_shading, 0, 13, NULL };
+static const MenuInput_t M_ID_Misc_RewindInterwal_Input = { &rewind_interval, 1, 600, NULL };
+static const MenuInput_t M_ID_Misc_RewindDepth_Input = { &rewind_depth, 10, 600, NULL };
+static const MenuInput_t M_ID_Misc_RewindTimeout_Input = { &rewind_timeout, 0, 25, NULL };
+static const MenuInput_t M_ID_Misc_ShotSetup_PNG_Input = { &screenshots_png_compression, 0, 10, NULL };
+static const MenuInput_t M_ID_Misc_ShotSetup_JPG_Input = { &screenshots_jpg_quality, 1, 100, NULL };
 
 // [JN] Font enum's used by FontType in Menu_t below.
 // NoFont is used only in Save/Load menu for allowing to 
@@ -200,6 +235,12 @@ static void MN_ClearForceLoadPromptData(void);
 
 inline static void M_ID_MenuMouseControl (void);
 inline static void M_ID_HandleSliderMouseControl (int x, int y, int width, void *value, boolean is_float, float min, float max);
+
+// [PN] Numeric text input for ITT_INPT menu items.
+static void M_StartNumericInput (const int itemNum);
+static void M_StopNumericInput (void);
+static void M_DrawNumericItem (const int itemNum, const int y, const char *value,
+                               byte *table1, byte *table2);
 
 // EXTERNAL DATA DECLARATIONS ----------------------------------------------
 
@@ -1056,6 +1097,38 @@ static void M_Reset_Line_Glow (void)
     }
 }
 
+// -----------------------------------------------------------------------------
+// [PN] Numeric text input drawing for ITT_INPT menu items.
+// -----------------------------------------------------------------------------
+
+// Draws the typed digits with the save menu cursor, blinking on the menu timer.
+static void M_DrawNumericInput (const int y)
+{
+    char str[16];
+    int x;
+
+    // [PN] Always reserve room for the cursor, so the digits do not jump when it blinks.
+    M_snprintf(str, sizeof(str), "%s%c", numInputString, ASCII_CURSOR);
+    x = M_ItemRightAlign(str);
+
+    MN_DrTextAGlow(MenuTime & 8 ? numInputString : str, x, y,
+                   NULL, cr[CR_MENU_BRIGHT5], LINE_ALPHA(numInputItem));
+}
+
+// Draws a menu item value, or replaces it with the input buffer while editing.
+static void M_DrawNumericItem (const int itemNum, const int y,
+                               const char *value, byte *table1, byte *table2)
+{
+    if (numInputEnter && numInputItem == itemNum)
+    {
+        M_DrawNumericInput(y);
+        return;
+    }
+
+    MN_DrTextAGlow(value, M_ItemRightAlign(value), y,
+                   table1, table2, LINE_ALPHA(itemNum));
+}
+
 static int M_INT_Slider (int val, int min, int max, int direction, boolean capped)
 {
     const int old_val = val;
@@ -1188,7 +1261,7 @@ static MenuItem_t ID_Menu_Video_1[] = {
     { ITT_LRFUNC1, "WIDESCREEN MODE",      M_ID_Widescreen,   0, MENU_NONE },
     { ITT_LRFUNC2, "EXCLUSIVE FULLSCREEN", M_ID_ExclusiveFS,  0, MENU_NONE },
     { ITT_LRFUNC1, "UNCAPPED FRAMERATE",   M_ID_UncappedFPS,  0, MENU_NONE },
-    { ITT_LRFUNC1, "FRAMERATE LIMIT",      M_ID_LimitFPS,     0, MENU_NONE },
+    { ITT_INPT,    "FRAMERATE LIMIT",      M_ID_LimitFPS,     0, MENU_NONE, 0, &M_ID_LimitFPS_Input },
     { ITT_LRFUNC2, "ENABLE VSYNC",         M_ID_VSync,        0, MENU_NONE },
     { ITT_LRFUNC2, "SHOW FPS COUNTER",     M_ID_ShowFPS,      0, MENU_NONE },
     { ITT_LRFUNC2, "PIXEL SCALING",        M_ID_PixelScaling, 0, MENU_NONE },
@@ -1283,14 +1356,13 @@ static void M_Draw_ID_Video_1 (void)
     // Framerate limit
     sprintf(str, !vid_uncapped_fps ? "35" :
                  vid_fpslimit ? "%d" : "NONE", vid_fpslimit);
-    MN_DrTextAGlow(str, M_ItemRightAlign(str), 70,
+    M_DrawNumericItem(5, 70, str,
                         !vid_uncapped_fps ? cr[CR_DARKRED] :
                         vid_fpslimit == 0 ? cr[CR_RED] :
                         vid_fpslimit >= 500 ? cr[CR_YELLOW] : cr[CR_GREEN_HX],
                             !vid_uncapped_fps ? cr[CR_RED_BRIGHT] :
                             vid_fpslimit == 0 ? cr[CR_RED_BRIGHT] :
-                            vid_fpslimit >= 500 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_HX_BRIGHT],
-                                LINE_ALPHA(5));
+                            vid_fpslimit >= 500 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_HX_BRIGHT]);
 
     // Enable vsync
     const boolean vsync_na = (vid_force_software_renderer != 0);
@@ -1444,7 +1516,7 @@ static void M_ID_LimitFPS (int choice)
         if (vid_fpslimit < TICRATE)
             vid_fpslimit = 0;
     }
-    else if (choice == 1 && vid_fpslimit < 501)
+    else if (choice == 1 && vid_fpslimit < 500)
     {
         vid_fpslimit += speedkeydown() ? 10 : 1;
 
@@ -1453,6 +1525,11 @@ static void M_ID_LimitFPS (int choice)
         if (vid_fpslimit > 500)
             vid_fpslimit = 500;
     }
+
+    // [PN] Direct numeric input: 0 disables the limit, anything
+    // below the tic rate is raised to it.
+    if (choice == -1 && vid_fpslimit > 0 && vid_fpslimit < TICRATE)
+        vid_fpslimit = TICRATE;
 }
 
 static void M_ID_VSync (int choice)
@@ -1691,8 +1768,8 @@ static void M_ScrollVideo (int choice)
 // -----------------------------------------------------------------------------
 
 static MenuItem_t ID_Menu_Display[] = {
-    { ITT_LRFUNC1, "FIELD OF VIEW",           M_ID_FOV,             0, MENU_NONE },
-    { ITT_LRFUNC1, "MENU BACKGROUND SHADING", M_ID_MenuShading,     0, MENU_NONE },
+    { ITT_INPT,    "FIELD OF VIEW",           M_ID_FOV,             0, MENU_NONE, 0, &M_ID_FOV_Input },
+    { ITT_INPT,    "MENU BACKGROUND SHADING", M_ID_MenuShading,     0, MENU_NONE, 0, &M_ID_MenuBgShading_Input },
     { ITT_LRFUNC1, "EXTRA LEVEL BRIGHTNESS",  M_ID_LevelBrightness, 0, MENU_NONE },
     { ITT_EMPTY,   NULL,                      NULL,                 0, MENU_NONE },
     { ITT_LRFUNC1, "GAMMA-CORRECTION",        M_ID_Gamma,           0, MENU_NONE },
@@ -1726,21 +1803,19 @@ static void M_Draw_ID_Display (void)
 
     // Field of View
     sprintf(str, "%d", vid_fov);
-    MN_DrTextAGlow(str, M_ItemRightAlign(str), 20,
+    M_DrawNumericItem(0, 20, str,
                         vid_fov == 150 || vid_fov == 70 ? cr[CR_YELLOW] :
                         vid_fov == 90 ? cr[CR_DARKRED] : cr[CR_GREEN_HX],
                             vid_fov == 150 || vid_fov == 70 ? cr[CR_YELLOW_BRIGHT] :
-                            vid_fov == 90 ? cr[CR_RED_BRIGHT] : cr[CR_GREEN_HX_BRIGHT],
-                                LINE_ALPHA(0));
+                            vid_fov == 90 ? cr[CR_RED_BRIGHT] : cr[CR_GREEN_HX_BRIGHT]);
 
     // Background shading
     sprintf(str, dp_menu_shading ? "%d" : "OFF", dp_menu_shading);
-    MN_DrTextAGlow(str, M_ItemRightAlign(str), 30,
+    M_DrawNumericItem(1, 30, str,
                         dp_menu_shading == 12 ? cr[CR_YELLOW] :
                         dp_menu_shading  > 0  ? cr[CR_GREEN_HX] : cr[CR_DARKRED],
                             dp_menu_shading == 12 ? cr[CR_YELLOW_BRIGHT] :
-                            dp_menu_shading  > 0  ? cr[CR_GREEN_HX_BRIGHT] : cr[CR_RED_BRIGHT],
-                                LINE_ALPHA(1));
+                            dp_menu_shading  > 0  ? cr[CR_GREEN_HX_BRIGHT] : cr[CR_RED_BRIGHT]);
 
     // Extra level brightness
     sprintf(str, dp_level_brightness ? "%d" : "OFF", dp_level_brightness);
@@ -1981,7 +2056,7 @@ static MenuItem_t ID_Menu_Sound[] = {
     { ITT_LRFUNC2, "MUSIC PLAYBACK",       M_ID_MusicSystem, 0, MENU_NONE },
     { ITT_LRFUNC2, "SOUND EFFECTS MODE",   M_ID_SFXMode,     0, MENU_NONE },
     { ITT_LRFUNC2, "PITCH-SHIFTED SOUNDS", M_ID_PitchShift,  0, MENU_NONE },
-    { ITT_LRFUNC1, "NUMBER OF SFX TO MIX", M_ID_SFXChannels, 0, MENU_NONE },
+    { ITT_INPT,    "NUMBER OF SFX TO MIX", M_ID_SFXChannels, 0, MENU_NONE, 0, &M_ID_SFXChannels_Input },
     { ITT_LRFUNC2, "MUTE INACTIVE WINDOW", M_ID_MuteInactive,0, MENU_NONE },
     { ITT_EMPTY,   NULL,                   NULL,             0, MENU_NONE },
     { ITT_LRFUNC2, "PREFFERED SOUNDTRACK", M_ID_RemasterOST, 0, MENU_NONE },
@@ -2043,12 +2118,11 @@ static void M_Draw_ID_Sound (void)
 
     // Number of SFX to mix
     sprintf(str, "%i", snd_channels);
-    MN_DrTextAGlow(str, M_ItemRightAlign(str), 120,
+    M_DrawNumericItem(10, 120, str,
                         snd_channels == 8 ? cr[CR_DARKRED] :
                         snd_channels  < 3 || snd_channels == 16 ? cr[CR_YELLOW] : cr[CR_GREEN_HX],
                             snd_channels == 8 ? cr[CR_RED_BRIGHT] :
-                            snd_channels  < 3 || snd_channels == 16 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_HX_BRIGHT],                        
-                                LINE_ALPHA(10));
+                            snd_channels  < 3 || snd_channels == 16 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_HX_BRIGHT]);
 
     // Mute inactive window
     sprintf(str, snd_mute_inactive ? "ON" : "OFF");
@@ -2269,8 +2343,8 @@ static MenuItem_t ID_Menu_Controls[] = {
     { ITT_SLDR,    "VERTICAL SENSITIVITY",     SCMouseSensi_y,                 0, MENU_NONE },
     { ITT_EMPTY,   NULL,                       NULL,                           0, MENU_NONE },
     { ITT_EMPTY,   NULL,                       NULL,                           0, MENU_NONE },
-    { ITT_LRFUNC1, "ACCELERATION",             M_ID_Controls_Acceleration,     0, MENU_NONE },
-    { ITT_LRFUNC1, "MOUSE STRAFE DIVISOR",     M_ID_Controls_StrafeDivisor,    0, MENU_NONE },
+    { ITT_INPT,    "ACCELERATION",             M_ID_Controls_Acceleration,     0, MENU_NONE, 0, &M_ID_Controls_Acceleration_Input },
+    { ITT_INPT,    "MOUSE STRAFE DIVISOR",     M_ID_Controls_StrafeDivisor,    0, MENU_NONE, 0, &M_ID_Controls_StrafeDivisor_Input },
     { ITT_LRFUNC2, "MOUSE LOOK",               M_ID_Controls_MLook,            0, MENU_NONE },
     { ITT_LRFUNC2, "VERTICAL MOUSE MOVEMENT",  M_ID_Controls_NoVert,           0, MENU_NONE },
     { ITT_LRFUNC2, "INVERT VERTICAL AXIS",     M_ID_Controls_InvertY,          0, MENU_NONE },
@@ -2315,17 +2389,15 @@ static void M_Draw_ID_Controls (void)
 
     // Acceleration
     sprintf(str,"%d", mouse_xy_acceleration);
-    MN_DrTextAGlow(str, M_ItemRightAlign(str), 120,
+    M_DrawNumericItem(10, 120, str,
                         mouse_xy_acceleration == 0 ? cr[CR_DARKRED] : cr[CR_GREEN_HX],
-                            mouse_xy_acceleration == 0 ? cr[CR_RED_BRIGHT] : cr[CR_GREEN_HX_BRIGHT],
-                                LINE_ALPHA(10));
+                            mouse_xy_acceleration == 0 ? cr[CR_RED_BRIGHT] : cr[CR_GREEN_HX_BRIGHT]);
 
     // Mouse strafe divisor
     sprintf(str,"%d", mouse_strafe_divisor);
-    MN_DrTextAGlow(str, M_ItemRightAlign(str), 130,
+    M_DrawNumericItem(11, 130, str,
                         mouse_strafe_divisor == 4 ? cr[CR_DARKRED] : cr[CR_GREEN_HX],
-                            mouse_strafe_divisor == 4 ? cr[CR_RED_BRIGHT] : cr[CR_GREEN_HX_BRIGHT],
-                                LINE_ALPHA(11));
+                            mouse_strafe_divisor == 4 ? cr[CR_RED_BRIGHT] : cr[CR_GREEN_HX_BRIGHT]);
 
     // Mouse look
     sprintf(str, mouse_look ? "ON" : "OFF");
@@ -4036,13 +4108,13 @@ static MenuItem_t ID_Menu_Automap[] = {
     { ITT_LRFUNC2, "SCROLL BACKGROUND",     M_ID_Automap_ScrollBg, 0, MENU_NONE },
     { ITT_LRFUNC2, "ROTATE MODE",           M_ID_Automap_Rotate,   0, MENU_NONE },
     { ITT_LRFUNC2, "OVERLAY MODE",          M_ID_Automap_Overlay,  0, MENU_NONE },
-    { ITT_LRFUNC1, "OVERLAY SHADING LEVEL", M_ID_Automap_Shading,  0, MENU_NONE },
+    { ITT_INPT,    "OVERLAY SHADING LEVEL", M_ID_Automap_Shading,  0, MENU_NONE, 0, &M_ID_Automap_Shading_Input },
     { ITT_LRFUNC2, "MOUSE PANNING MODE",    M_ID_Automap_Pan,      0, MENU_NONE },
     { ITT_EMPTY,   NULL,                    NULL,                  0, MENU_NONE },
     { ITT_LRFUNC2, "SHOW MINIMAP",          M_ID_Automap_MiniShow,    0, MENU_NONE },
     { ITT_LRFUNC1, "MINIMAP SIZE",          M_ID_Automap_MiniSize,    0, MENU_NONE },
     { ITT_LRFUNC1, "LINE THICKNESS",        M_ID_Automap_MiniThick,   0, MENU_NONE },
-    { ITT_LRFUNC1, "SHADING LEVEL",         M_ID_Automap_MiniShading, 0, MENU_NONE },
+    { ITT_INPT,    "SHADING LEVEL",         M_ID_Automap_MiniShading, 0, MENU_NONE, 0, &M_ID_Automap_MiniShading_Input },
     { ITT_LRFUNC1, "ZOOM LEVEL",            M_ID_Automap_MiniZoom,    0, MENU_NONE },
 };
 
@@ -4118,14 +4190,13 @@ static void M_Draw_ID_Automap (void)
 
     // Overlay shading level
     sprintf(str,"%d", automap_shading);
-    MN_DrTextAGlow(str, M_ItemRightAlign(str), 90,
+    M_DrawNumericItem(8, 90, str,
                         !automap_overlay ? cr[CR_DARKRED] :
                          automap_shading ==  0 ? cr[CR_RED] :
                          automap_shading == 12 ? cr[CR_YELLOW] : cr[CR_GREEN_HX],
                             !automap_overlay ? cr[CR_RED_BRIGHT] :
                              automap_shading ==  0 ? cr[CR_RED_BRIGHT] :
-                             automap_shading == 12 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_HX_BRIGHT],
-                                LINE_ALPHA(7));
+                             automap_shading == 12 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_HX_BRIGHT]);
 
     // Mouse panning mode
     sprintf(str, automap_mouse_pan ? "ON" : "OFF");
@@ -4163,14 +4234,13 @@ static void M_Draw_ID_Automap (void)
 
     // Shading level
     sprintf(str,"%d", automap_mini_shading);
-    MN_DrTextAGlow(str, M_ItemRightAlign(str), 150,
+    M_DrawNumericItem(13, 150, str,
                         !automap_mini ? cr[CR_DARKRED] :
                          automap_mini_shading ==  0 ? cr[CR_RED] :
                          (automap_mini_shading == 1 || automap_mini_shading == 13)  ? cr[CR_YELLOW] : cr[CR_GREEN_HX],
                             !automap_mini ? cr[CR_RED_BRIGHT] :
                              automap_mini_shading ==  0 ? cr[CR_RED_BRIGHT] :
-                             (automap_mini_shading == 1 || automap_mini_shading == 13)  ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_HX_BRIGHT],
-                                LINE_ALPHA(13));
+                             (automap_mini_shading == 1 || automap_mini_shading == 13)  ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_HX_BRIGHT]);
 
     // Zoom level
     sprintf(str, automap_mini_zoom ? "FIXED" : "TRACKING");
@@ -5066,12 +5136,12 @@ static void M_ID_Misc_MenuCapFps (int choice)
 
 static MenuItem_t ID_Menu_Misc_2[] = {
     { ITT_LRFUNC1, "ENABLE REWIND",               M_ID_Misc_RewindEnable,   0, MENU_NONE },
-    { ITT_LRFUNC1, "REWIND INTERWAL (S)",         M_ID_Misc_RewindInterwal, 0, MENU_NONE },
-    { ITT_LRFUNC1, "REWIND DEPTH (KEY FRAMES)",   M_ID_Misc_RewindDepth,    0, MENU_NONE },
-    { ITT_LRFUNC1, "FULL KEY FRAME TIMEOUT (MS)", M_ID_Misc_RewindTimeout,  0, MENU_NONE },
+    { ITT_INPT,    "REWIND INTERWAL (S)",         M_ID_Misc_RewindInterwal, 0, MENU_NONE, 0, &M_ID_Misc_RewindInterwal_Input },
+    { ITT_INPT,    "REWIND DEPTH (KEY FRAMES)",   M_ID_Misc_RewindDepth,    0, MENU_NONE, 0, &M_ID_Misc_RewindDepth_Input },
+    { ITT_INPT,    "FULL KEY FRAME TIMEOUT (MS)", M_ID_Misc_RewindTimeout,  0, MENU_NONE, 0, &M_ID_Misc_RewindTimeout_Input },
     { ITT_EMPTY,   NULL,                          NULL,                     0, MENU_NONE },
     { ITT_LRFUNC1, "SCREENSHOT FORMAT",           M_ID_Misc_ShotFormat,     0, MENU_NONE },
-    { ITT_LRFUNC1, "", /* Dynamic string */       M_ID_Misc_ShotSetup,      0, MENU_NONE },
+    { ITT_INPT,    "", /* Dynamic string */       M_ID_Misc_ShotSetup,      0, MENU_NONE, 0, &M_ID_Misc_ShotSetup_PNG_Input },
     { ITT_EMPTY,   NULL,                          NULL,                     0, MENU_NONE },
 #if defined(_WIN32) && !defined(_WIN32_WCE)
     { ITT_LRFUNC1, "SHOW LAUNCHER AT STARTUP",  M_ID_Misc_Launcher,       0, MENU_NONE },
@@ -5112,30 +5182,27 @@ static void M_Draw_ID_Misc_2 (void)
 
     // Rewind interwal (s)
     sprintf(str, "%d", rewind_interval);
-    MN_DrTextAGlow(str, M_ItemRightAlign(str), 30,
+    M_DrawNumericItem(1, 30, str,
                        !rewind_enable ? cr[CR_DARKRED] :
                         rewind_interval == 600 ? cr[CR_YELLOW] : cr[CR_GREEN_HX],
                            !rewind_enable ? cr[CR_RED_BRIGHT] : 
-                            rewind_interval == 600 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_HX_BRIGHT],
-                                LINE_ALPHA(1));
+                            rewind_interval == 600 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_HX_BRIGHT]);
 
     // Rewind depth (key frames)
     sprintf(str, "%d", rewind_depth);
-    MN_DrTextAGlow(str, M_ItemRightAlign(str), 40,
+    M_DrawNumericItem(2, 40, str,
                        !rewind_enable ? cr[CR_DARKRED] :
                         rewind_depth == 600 ? cr[CR_YELLOW] : cr[CR_GREEN_HX],
                            !rewind_enable ? cr[CR_RED_BRIGHT] :
-                            rewind_depth == 600 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_HX_BRIGHT],
-                                LINE_ALPHA(2));
+                            rewind_depth == 600 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_HX_BRIGHT]);
 
     // Full keyframe timeout (ms)
     sprintf(str, rewind_timeout == 0 ? "NO LIMIT" : "%d", rewind_timeout);
-    MN_DrTextAGlow(str, M_ItemRightAlign(str), 50,
+    M_DrawNumericItem(3, 50, str,
                        !rewind_enable ? cr[CR_DARKRED] :
                         rewind_timeout == 25 ? cr[CR_YELLOW] : cr[CR_GREEN_HX],
                            !rewind_enable ? cr[CR_RED_BRIGHT] :
-                            rewind_timeout == 25 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_HX_BRIGHT],
-                                LINE_ALPHA(3));
+                            rewind_timeout == 25 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_HX_BRIGHT]);
 
     MN_DrTextACentered("SCREENSHOTS", 60, cr[CR_YELLOW]);
 
@@ -5152,8 +5219,8 @@ static void M_Draw_ID_Misc_2 (void)
                         cr[CR_MENU_DARK2], cr[CR_MENU_BRIGHT2], LINE_ALPHA(6));
 
     M_snprintf(str, 4, "%d", value);
-    MN_DrTextAGlow(str, M_ItemRightAlign(str), 80,
-                        cr[CR_GREEN_HX], cr[CR_GREEN_HX_BRIGHT], LINE_ALPHA(6));
+    M_DrawNumericItem(6, 80, str,
+                        cr[CR_GREEN_HX], cr[CR_GREEN_HX_BRIGHT]);
 
     // Dynamic hints for screenshot settings.
     if (CurrentItPos == 5)
@@ -5218,9 +5285,28 @@ static void M_ID_Misc_RewindTimeout (int choice)
     rewind_timeout = M_INT_Slider(rewind_timeout, 0, 25, choice, false);
 }
 
+// [PN] The setup item edits PNG compression or JPEG quality, depending on
+// the current screenshot format, so its input description is swapped.
+static void M_ID_Misc_ShotSetup_SyncInput (void)
+{
+    const MenuInput_t *const input = !strcmp(screenshots_format, "png")
+        ? &M_ID_Misc_ShotSetup_PNG_Input
+        : &M_ID_Misc_ShotSetup_JPG_Input;
+
+    for (int i = 0 ; i < ITEMCOUNT(ID_Menu_Misc_2) ; i++)
+    {
+        if (ID_Menu_Misc_2[i].func == M_ID_Misc_ShotSetup)
+        {
+            ID_Menu_Misc_2[i].input = input;
+            break;
+        }
+    }
+}
+
 static void M_ID_Misc_ShotFormat (int choice)
 {
     screenshots_format = strcmp(screenshots_format, "png") ? "png" : "jpg";
+    M_ID_Misc_ShotSetup_SyncInput();
 }
 
 static void M_ID_Misc_ShotSetup (int choice)
@@ -5501,6 +5587,10 @@ void MN_Init(void)
     MenuActive = false;
 //      messageson = true;              // Set by defaults in .CFG
     MauloBaseLump = W_GetNumForName("FBULA0");  // ("M_SKL00");
+
+    // [PN] Initialize numeric input functions.
+    M_StopNumericInput();
+    M_ID_Misc_ShotSetup_SyncInput();
 
     // [JN] Apply default player class.
     ClassMenu.oldItPos = gp_default_class;
@@ -5945,13 +6035,20 @@ void MN_Ticker(void)
     }
 
     // [JN] Call the menu control routine for mouse input.
-    M_ID_MenuMouseControl();
+    // [PN] Not while typing: the selection must stay on the edited item.
+    if (!numInputEnter)
+    {
+        M_ID_MenuMouseControl();
+    }
 
     // [JN] Cursor glowing animation:
-    cursor_tics += cursor_direction ? -1 : 1;
-    if (cursor_tics == 0 || cursor_tics == 15)
+    if (!numInputEnter)
     {
-        cursor_direction = !cursor_direction;
+        cursor_tics += cursor_direction ? -1 : 1;
+        if (cursor_tics == 0 || cursor_tics == 15)
+        {
+            cursor_direction = !cursor_direction;
+        }
     }
 
     // [JN] Menu item fading effect:
@@ -7419,6 +7516,139 @@ static boolean MN_ID_TypeOfAsk (void)
     return true;
 }
 
+// -----------------------------------------------------------------------------
+// [PN] Numeric text input for ITT_INPT menu items
+// -----------------------------------------------------------------------------
+
+static void M_StopNumericInput (void)
+{
+    numInputEnter = false;
+    numInputItem = -1;
+    numInputLength = 0;
+    numInputString[0] = '\0';
+    numInputDesc = NULL;
+}
+
+static void M_StartNumericInput (const int itemNum)
+{
+    const MenuItem_t *const item = &CurrentMenu->items[itemNum];
+
+    // Do not start editing a value the item refuses to change right now,
+    // e.g. the framerate limit while the framerate is capped.
+    if (item->input == NULL
+    || (item->input->enabled && !*item->input->enabled))
+    {
+        S_StartSound(NULL, SFX_CHAT);
+        return;
+    }
+
+    numInputEnter = true;
+    numInputItem = itemNum;
+    numInputDesc = item->input;
+    numInputLength = 0;
+    numInputString[0] = '\0';
+
+    // Allow as many digits as the largest value has.
+    numInputMaxLength = 1;
+    for (int max = numInputDesc->max ; max >= 10 ; max /= 10)
+    {
+        numInputMaxLength++;
+    }
+
+    // Keep the cursor on the item and hide the mouse pointer while typing.
+    menu_mouse_allow = false;
+
+    S_StartSound(NULL, SFX_DOOR_LIGHT_CLOSE);
+}
+
+static void M_CommitNumericInput (void)
+{
+    if (numInputString[0] != '\0')
+    {
+        int value = atoi(numInputString);
+
+        value = BETWEEN(numInputDesc->min, numInputDesc->max, value);
+        *numInputDesc->value = value;
+
+        // Let the menu routine normalize the value and apply any side effects.
+        CurrentMenu->items[numInputItem].func(-1);
+
+        S_StartSound(NULL, SFX_DOOR_LIGHT_CLOSE);
+    }
+
+    M_StopNumericInput();
+}
+
+// Returns the digit of a key press, or -1 if the key is not a digit.
+static int M_NumericKeyToDigit (const int key, const int ch)
+{
+    if (ch >= '0' && ch <= '9')
+    {
+        return ch - '0';
+    }
+
+    if (key >= KEYN_0 && key <= KEYN_9)
+    {
+        return key - KEYN_0;
+    }
+
+    return -1;
+}
+
+static void M_NumericInputResponder (const event_t *const ev)
+{
+    if (ev->type == ev_mouse)
+    {
+        // Right mouse button cancels editing, like Escape.
+        if (ev->data1 & 2)
+        {
+            M_StopNumericInput();
+            S_StartSound(NULL, SFX_DOOR_LIGHT_CLOSE);
+        }
+
+        return;
+    }
+
+    if (ev->type != ev_keydown)
+    {
+        return;
+    }
+
+    const int key = ev->data1;
+    const int ch  = ev->data2;
+
+    if (key == KEY_ESCAPE || key == key_menu_abort)
+    {
+        M_StopNumericInput();
+        S_StartSound(NULL, SFX_DOOR_LIGHT_CLOSE);
+        return;
+    }
+
+    if (key == KEY_ENTER || key == key_menu_forward)
+    {
+        M_CommitNumericInput();
+        return;
+    }
+
+    if (key == KEY_BACKSPACE)
+    {
+        if (numInputLength > 0)
+        {
+            numInputString[--numInputLength] = '\0';
+        }
+
+        return;
+    }
+
+    const int digit = M_NumericKeyToDigit(key, ch);
+
+    if (digit >= 0 && numInputLength < numInputMaxLength)
+    {
+        numInputString[numInputLength++] = '0' + digit;
+        numInputString[numInputLength] = '\0';
+    }
+}
+
 boolean MN_Responder(event_t * event)
 {
     int charTyped;
@@ -7465,6 +7695,13 @@ boolean MN_Responder(event_t * event)
             SCQuitGame(0);
             S_StartSound(NULL, SFX_CHAT);
         }
+        return true;
+    }
+
+    // [PN] Numeric input consumes every event until committed or canceled.
+    if (numInputEnter)
+    {
+        M_NumericInputResponder(event);
         return true;
     }
 
@@ -7681,7 +7918,8 @@ boolean MN_Responder(event_t * event)
                 else
                 if (CurrentMenu->items[CurrentItPos].type == ITT_LRFUNC1
                 ||  CurrentMenu->items[CurrentItPos].type == ITT_LRFUNC2
-                ||  CurrentMenu->items[CurrentItPos].type == ITT_SLDR)
+                ||  CurrentMenu->items[CurrentItPos].type == ITT_SLDR
+                ||  CurrentMenu->items[CurrentItPos].type == ITT_INPT)
                 {
                     // Scroll menu item backward normally, or forward for ITT_LRFUNC2
                     CurrentMenu->items[CurrentItPos].func(CurrentMenu->items[CurrentItPos].type != ITT_LRFUNC2 ? LEFT_DIR : RIGHT_DIR);
@@ -7704,7 +7942,8 @@ boolean MN_Responder(event_t * event)
                 else
                 if (CurrentMenu->items[CurrentItPos].type == ITT_LRFUNC1
                 ||  CurrentMenu->items[CurrentItPos].type == ITT_LRFUNC2
-                ||  CurrentMenu->items[CurrentItPos].type == ITT_SLDR)
+                ||  CurrentMenu->items[CurrentItPos].type == ITT_SLDR
+                ||  CurrentMenu->items[CurrentItPos].type == ITT_INPT)
                 {
                     // Scroll menu item forward normally, or backward for ITT_LRFUNC2
                     CurrentMenu->items[CurrentItPos].func(CurrentMenu->items[CurrentItPos].type != ITT_LRFUNC2 ? RIGHT_DIR : LEFT_DIR);
@@ -8343,7 +8582,7 @@ boolean MN_Responder(event_t * event)
         }
         else if (key == key_menu_left)           // Slider left
         {
-            if (CurrentItPos != -1 && (item->type == ITT_LRFUNC1 || item->type == ITT_LRFUNC2 || item->type == ITT_SLDR) && item->func != NULL)
+            if (CurrentItPos != -1 && (item->type == ITT_LRFUNC1 || item->type == ITT_LRFUNC2 || item->type == ITT_SLDR || item->type == ITT_INPT) && item->func != NULL)
             {
                 item->func(LEFT_DIR);
                 if (item->type == ITT_LRFUNC1 || item->type == ITT_LRFUNC2)
@@ -8360,7 +8599,7 @@ boolean MN_Responder(event_t * event)
         }
         else if (key == key_menu_right)          // Slider right
         {
-            if (CurrentItPos != -1 && (item->type == ITT_LRFUNC1 || item->type == ITT_LRFUNC2 || item->type == ITT_SLDR) && item->func != NULL)
+            if (CurrentItPos != -1 && (item->type == ITT_LRFUNC1 || item->type == ITT_LRFUNC2 || item->type == ITT_SLDR || item->type == ITT_INPT) && item->func != NULL)
             {
                 item->func(RIGHT_DIR);
                 if (item->type == ITT_LRFUNC1 || item->type == ITT_LRFUNC2)
@@ -8406,7 +8645,13 @@ boolean MN_Responder(event_t * event)
             else if (item->func != NULL)
             {
                 CurrentMenu->oldItPos = CurrentItPos;
-                if (item->type == ITT_LRFUNC1 || item->type == ITT_LRFUNC2)
+                if (item->type == ITT_INPT)
+                {
+                    // [PN] Enter or left click starts typing the value.
+                    M_StartNumericInput(CurrentItPos);
+                    return (true);
+                }
+                else if (item->type == ITT_LRFUNC1 || item->type == ITT_LRFUNC2)
                 {
                     item->func(RIGHT_DIR);
                 }
@@ -8592,6 +8837,8 @@ void MN_ActivateMenu(void)
 
 static void MN_DeactivateMenu(void)
 {
+    M_StopNumericInput();
+
     const boolean wasMenuActive = MenuActive;
 
     if (CurrentMenu != NULL)
@@ -8669,6 +8916,8 @@ void MN_DrawInfo(void)
 
 static void SetMenu(MenuType_t menu)
 {
+    M_StopNumericInput();
+
     CurrentMenu->oldItPos = CurrentItPos;
     CurrentMenu = Menus[menu];
     M_Reset_Line_Glow();

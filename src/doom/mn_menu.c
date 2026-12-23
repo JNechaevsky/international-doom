@@ -173,6 +173,17 @@ static char endstring[160];
 // MENU TYPEDEFS
 //
 
+// [PN] Numeric value description for M_INPT menu items.
+// Note: the item's routine must treat choice -1 as "value was typed in",
+// i.e. clamp/normalize *value and apply side effects without toggling anything.
+typedef struct
+{
+    int *value;          // Variable edited by the text input.
+    int  min;            // Lowest accepted value.
+    int  max;            // Highest accepted value.
+    const int *enabled;  // Optional: editing needs this to be non-zero.
+} menu_input_t;
+
 typedef struct
 {
     // 0 = no cursor here, 1 = ok, 2 = arrows ok
@@ -190,6 +201,9 @@ typedef struct
     
     // hotkey in menu
     char	alphaKey;			
+
+    // [PN] Numeric input description, used by M_INPT items only.
+    const menu_input_t *input;
 } menuitem_t;
 
 typedef struct menu_s
@@ -215,6 +229,7 @@ typedef struct menu_s
 #define STS_MUL1  2
 #define STS_MUL2  3
 #define STS_SLDR  4
+#define STS_INPT  5
 
 // [JN] Macro definitions for first two items of menuitem_t.
 // Trailing zero initializes "tics" field.
@@ -223,6 +238,7 @@ typedef struct menu_s
 #define M_MUL1    STS_MUL1,0  // Multichoice function: increase by wheel up, decrease by wheel down
 #define M_MUL2    STS_MUL2,0  // Multichoice function: decrease by wheel up, increase by wheel down
 #define M_SLDR    STS_SLDR,0  // Slider line.
+#define M_INPT    STS_INPT,0  // Numeric value: wheel/arrows step, Enter/click types.
 
 // [JN] Small cursor timer for glowing effect.
 static short   cursor_tics = 0;
@@ -238,6 +254,39 @@ static char *skullName[2] = {"M_SKULL1","M_SKULL2"};
 
 // current menudef
 static menu_t *currentMenu;
+
+// [PN] Numeric text input state for M_INPT menu items.
+static boolean numInputEnter;             // Editing is in progress.
+static int     numInputItem = -1;         // Item being edited.
+static int     numInputLength;            // Number of typed digits.
+static int     numInputMaxLength;         // Digit limit, from menu_input_t::max.
+static char    numInputString[16];        // Typed digits.
+static const menu_input_t *numInputDesc;  // Value and limits of the edited item.
+
+static const menu_input_t M_ID_LimitFPS_Input = { &vid_fpslimit, 0, 500, &vid_uncapped_fps };
+static const menu_input_t M_ID_MenuBgShading_Input = { &dp_menu_shading, 0, 12, NULL };
+static const menu_input_t M_ID_SFXChannels_Input = { &snd_channels, 1, 16, NULL };
+static const menu_input_t M_ID_Controls_Acceleration_Input = { &mouse_xy_acceleration, 0, 100, NULL };
+static const menu_input_t M_ID_Controls_StrafeDivisor_Input = { &mouse_strafe_divisor, 1, 255, NULL };
+static const menu_input_t M_ID_Automap_Shading_Input = { &automap_shading, 0, 12, NULL };
+static const menu_input_t M_ID_FOV_Input = { &vid_fov, 45, 150, NULL };
+static const menu_input_t M_ID_Automap_MiniShading_Input = { &automap_mini_shading, 0, 13, NULL };
+static const menu_input_t M_ID_Misc_RewindInterwal_Input = { &rewind_interval, 1, 600, NULL };
+static const menu_input_t M_ID_Misc_RewindDepth_Input = { &rewind_depth, 10, 600, NULL };
+static const menu_input_t M_ID_Misc_RewindTimeout_Input = { &rewind_timeout, 0, 25, NULL };
+static const menu_input_t M_ID_Misc_ShotSetup_PNG_Input = { &screenshots_png_compression, 0, 10, NULL };
+static const menu_input_t M_ID_Misc_ShotSetup_JPG_Input = { &screenshots_jpg_quality, 1, 100, NULL };
+
+static int level_episode_enabled;
+static const menu_input_t M_ID_LevelEpisode_Input = { &level_select[1], 1, 5, &level_episode_enabled };
+static const menu_input_t M_ID_LevelMap_Input = { &level_select[2], 1, 32, NULL };
+static const menu_input_t M_ID_LevelHealth_Input = { &level_select[3], 1, 200, NULL };
+static const menu_input_t M_ID_LevelArmor_Input = { &level_select[4], 0, 200, NULL };
+static const menu_input_t M_ID_LevelArmorType_Input = { &level_select[5], 1, 2, NULL };
+static const menu_input_t M_ID_LevelBullets_Input = { &level_select[14], 0, 400, NULL };
+static const menu_input_t M_ID_LevelShells_Input = { &level_select[15], 0, 100, NULL };
+static const menu_input_t M_ID_LevelRockets_Input = { &level_select[16], 0, 100, NULL };
+static const menu_input_t M_ID_LevelCells_Input = { &level_select[17], 0, 600, NULL };
 
 // =============================================================================
 // PROTOTYPES
@@ -290,6 +339,12 @@ static void M_ClearMenus (void);
 
 inline static void M_ID_MenuMouseControl (void);
 inline static void M_ID_HandleSliderMouseControl (int x, int y, int width, void *value, boolean is_float, float min, float max);
+
+// [PN] Numeric text input for M_INPT menu items.
+static void M_StartNumericInput (const int itemNum);
+static void M_StopNumericInput (void);
+static void M_DrawNumericItem (const int itemNum, const int y, const char *value,
+                               byte *table1, byte *table2);
 
 // =============================================================================
 // DOOM MENU
@@ -1150,6 +1205,45 @@ static void M_Reset_Line_Glow (void)
     }
 }
 
+// -----------------------------------------------------------------------------
+// [PN] Numeric text input drawing for M_INPT menu items.
+// -----------------------------------------------------------------------------
+
+// Returns true while the numeric input is editing this menu item.
+static boolean M_NumericInputActive (const int itemNum)
+{
+    return numInputEnter && numInputItem == itemNum;
+}
+
+// Draws the typed digits, with the cursor blinking in sync with the skull.
+static void M_DrawNumericInput (const int y)
+{
+    char str[16];
+    int x;
+
+    // [PN] Always reserve room for the cursor: right-align the text as if
+    // the "_" is drawn, so the digits do not jump when the cursor blinks.
+    M_snprintf(str, sizeof(str), "%s_", numInputString);
+    x = M_ItemRightAlign(str);
+
+    M_WriteTextGlow(x, y, whichSkull ? numInputString : str,
+                    NULL, cr[CR_MENU_BRIGHT5], LINE_ALPHA(numInputItem));
+}
+
+// Draws a menu item value, or replaces it with the input buffer while editing.
+static void M_DrawNumericItem (const int itemNum, const int y,
+                               const char *value, byte *table1, byte *table2)
+{
+    if (M_NumericInputActive(itemNum))
+    {
+        M_DrawNumericInput(y);
+        return;
+    }
+
+    M_WriteTextGlow(M_ItemRightAlign(value), y, value,
+                    table1, table2, LINE_ALPHA(itemNum));
+}
+
 static int M_INT_Slider (int val, int min, int max, int direction, boolean capped)
 {
     const int old_val = val;
@@ -1265,7 +1359,7 @@ static menuitem_t ID_Menu_Video_1[]=
     { M_MUL1, "WIDESCREEN MODE",      M_ID_Widescreen,   'w' },
     { M_MUL2, "EXCLUSIVE FULLSCREEN", M_ID_ExclusiveFS,  'e' },
     { M_MUL2, "UNCAPPED FRAMERATE",   M_ID_UncappedFPS,  'u' },
-    { M_MUL1, "FRAMERATE LIMIT",      M_ID_LimitFPS,     'f' },
+    { M_INPT, "FRAMERATE LIMIT",      M_ID_LimitFPS,     'f', &M_ID_LimitFPS_Input },
     { M_MUL2, "ENABLE VSYNC",         M_ID_VSync,        'e' },
     { M_MUL2, "SHOW FPS COUNTER",     M_ID_ShowFPS,      's' },
     { M_MUL2, "PIXEL SCALING",        M_ID_PixelScaling, 'p' },
@@ -1368,14 +1462,13 @@ static void M_Draw_ID_Video_1 (void)
     // Framerate limit
     sprintf(str, !vid_uncapped_fps ? "35" :
                  vid_fpslimit ? "%d" : "NONE", vid_fpslimit);
-    M_WriteTextGlow(M_ItemRightAlign(str), 63, str, 
+    M_DrawNumericItem(5, 63, str,
                         !vid_uncapped_fps ? cr[CR_DARKRED] :
                         vid_fpslimit == 0 ? cr[CR_RED] :
                         vid_fpslimit >= 500 ? cr[CR_YELLOW] : cr[CR_GREEN],
                             !vid_uncapped_fps ? cr[CR_RED_BRIGHT] :
                             vid_fpslimit == 0 ? cr[CR_RED_BRIGHT] :
-                            vid_fpslimit >= 500 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_BRIGHT],
-                                LINE_ALPHA(5));
+                            vid_fpslimit >= 500 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_BRIGHT]);
 
     // Enable vsync
     const boolean vsync_na = (vid_force_software_renderer != 0);
@@ -1568,7 +1661,7 @@ static void M_ID_LimitFPS (int choice)
         if (vid_fpslimit < TICRATE)
             vid_fpslimit = 0;
     }
-    else if (choice == 1 && vid_fpslimit < 501)
+    else if (choice == 1 && vid_fpslimit < 500)
     {
         vid_fpslimit += speedkeydown() ? 10 : 1;
 
@@ -1577,6 +1670,11 @@ static void M_ID_LimitFPS (int choice)
         if (vid_fpslimit > 500)
             vid_fpslimit = 500;
     }
+
+    // [PN] Direct numeric input: 0 disables the limit, anything
+    // below the tic rate is raised to it.
+    if (choice == -1 && vid_fpslimit > 0 && vid_fpslimit < TICRATE)
+        vid_fpslimit = TICRATE;
 }
 
 static void M_ID_VSyncHook (void)
@@ -1799,8 +1897,8 @@ static void M_ScrollVideo (int choice)
 
 static menuitem_t ID_Menu_Display[]=
 {
-    { M_MUL1, "FIELD OF VIEW",           M_ID_FOV,               'f' },
-    { M_MUL1, "MENU BACKGROUND SHADING", M_ID_MenuShading,       'm' },
+    { M_INPT, "FIELD OF VIEW",           M_ID_FOV,               'f', &M_ID_FOV_Input },
+    { M_INPT, "MENU BACKGROUND SHADING", M_ID_MenuShading,       'm', &M_ID_MenuBgShading_Input },
     { M_MUL1, "EXTRA LEVEL BRIGHTNESS",  M_ID_LevelBrightness,   'e' },
     { M_SKIP, "", 0, '\0' },
     { M_MUL1, "GAMMA-CORRECTION",        M_ID_Gamma,             'g' },
@@ -1842,21 +1940,19 @@ static void M_Draw_ID_Display (void)
 
     // Field of View
     sprintf(str, "%d", vid_fov);
-    M_WriteTextGlow(M_ItemRightAlign(str), 18, str,
+    M_DrawNumericItem(0, 18, str,
                         vid_fov == 150 || vid_fov == 45 ? cr[CR_YELLOW] :
                         vid_fov == 90 ? cr[CR_DARKRED] : cr[CR_GREEN],
                             vid_fov == 150 || vid_fov == 45 ? cr[CR_YELLOW_BRIGHT] :
-                            vid_fov == 90 ? cr[CR_RED_BRIGHT] : cr[CR_GREEN_BRIGHT],
-                                LINE_ALPHA(0));
+                            vid_fov == 90 ? cr[CR_RED_BRIGHT] : cr[CR_GREEN_BRIGHT]);
 
     // Background shading
     sprintf(str, dp_menu_shading ? "%d" : "OFF", dp_menu_shading);
-    M_WriteTextGlow(M_ItemRightAlign(str), 27, str,
+    M_DrawNumericItem(1, 27, str,
                         dp_menu_shading == 12 ? cr[CR_YELLOW] :
                         dp_menu_shading  > 0  ? cr[CR_GREEN] : cr[CR_DARKRED],
                             dp_menu_shading == 12 ? cr[CR_YELLOW_BRIGHT] :
-                            dp_menu_shading  > 0  ? cr[CR_GREEN_BRIGHT] : cr[CR_RED_BRIGHT],
-                                LINE_ALPHA(1));
+                            dp_menu_shading  > 0  ? cr[CR_GREEN_BRIGHT] : cr[CR_RED_BRIGHT]);
 
     // Extra level brightness
     sprintf(str, dp_level_brightness ? "%d" : "OFF", dp_level_brightness);
@@ -2110,7 +2206,7 @@ static menuitem_t ID_Menu_Sound[]=
     { M_MUL2, "MUSIC PLAYBACK",       M_ID_MusicSystem,  'm' },
     { M_MUL1, "SOUND EFFECTS MODE",   M_ID_SFXMode,      's' },
     { M_MUL2, "PITCH-SHIFTED SOUNDS", M_ID_PitchShift,   'p' },
-    { M_MUL1, "NUMBER OF SFX TO MIX", M_ID_SFXChannels,  'n' },
+    { M_INPT, "NUMBER OF SFX TO MIX", M_ID_SFXChannels,  'n', &M_ID_SFXChannels_Input },
     { M_MUL2, "MUTE INACTIVE WINDOW", M_ID_MuteInactive, 'm' },
     { M_SKIP, "", 0, '\0' },
     { M_MUL2, "",                     M_ID_RemasterOST,  'p' }, // PREFFERED SOUNDTRACK
@@ -2189,12 +2285,11 @@ static void M_Draw_ID_Sound (void)
 
     // Number of SFX to mix
     sprintf(str, "%i", snd_channels);
-    M_WriteTextGlow(M_ItemRightAlign(str), 117, str,
+    M_DrawNumericItem(11, 117, str,
                         snd_channels == 8 ? cr[CR_DARKRED] :
                         snd_channels == 1 || snd_channels == 16 ? cr[CR_YELLOW] : cr[CR_GREEN],
                             snd_channels == 8 ? cr[CR_RED_BRIGHT] :
-                            snd_channels == 1 || snd_channels == 16 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_BRIGHT],                        
-                                LINE_ALPHA(11));
+                            snd_channels == 1 || snd_channels == 16 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_BRIGHT]);
 
     // Mute inactive window
     sprintf(str, snd_mute_inactive ? "ON" : "OFF");
@@ -2419,8 +2514,8 @@ static menuitem_t ID_Menu_Controls[]=
     { M_SLDR, "VERTICAL SENSITIVITY",         M_ID_Controls_Sensivity_y,  'v' },
     { M_SKIP, "", 0, '\0' },
     { M_SKIP, "", 0, '\0' },
-    { M_MUL1, "ACCELERATION",                 M_ID_Controls_Acceleration, 'a' },
-    { M_MUL1, "MOUSE STRAFE DIVISOR",         M_ID_Controls_StrafeDivisor, 'm'},
+    { M_INPT, "ACCELERATION",                 M_ID_Controls_Acceleration, 'a', &M_ID_Controls_Acceleration_Input },
+    { M_INPT, "MOUSE STRAFE DIVISOR",         M_ID_Controls_StrafeDivisor, 'm', &M_ID_Controls_StrafeDivisor_Input },
     { M_MUL2, "MOUSE LOOK",                   M_ID_Controls_MLook,        'm' },
     { M_MUL2, "VERTICAL MOUSE MOVEMENT",      M_ID_Controls_NoVert,       'v' },
     { M_MUL2, "INVERT VERTICAL AXIS",         M_ID_Controls_InvertY,      'v' },
@@ -2469,17 +2564,15 @@ static void M_Draw_ID_Controls (void)
 
     // Acceleration
     sprintf(str,"%d", mouse_xy_acceleration);
-    M_WriteTextGlow(M_ItemRightAlign(str), 108, str,
+    M_DrawNumericItem(10, 108, str,
                         mouse_xy_acceleration == 0 ? cr[CR_DARKRED] : cr[CR_GREEN],
-                            mouse_xy_acceleration == 0 ? cr[CR_RED_BRIGHT] : cr[CR_GREEN_BRIGHT],
-                                LINE_ALPHA(10));
+                            mouse_xy_acceleration == 0 ? cr[CR_RED_BRIGHT] : cr[CR_GREEN_BRIGHT]);
 
     // Mouse strafe divisor
     sprintf(str,"%d", mouse_strafe_divisor);
-    M_WriteTextGlow (M_ItemRightAlign(str), 117, str,
+    M_DrawNumericItem(11, 117, str,
                         mouse_strafe_divisor == 4 ? cr[CR_DARKRED] : cr[CR_GREEN],
-                            mouse_strafe_divisor == 4 ? cr[CR_RED_BRIGHT] : cr[CR_GREEN_BRIGHT],
-                                LINE_ALPHA(11));
+                            mouse_strafe_divisor == 4 ? cr[CR_RED_BRIGHT] : cr[CR_GREEN_BRIGHT]);
 
     // Mouse look
     sprintf(str, mouse_look ? "ON" : "OFF");
@@ -4046,13 +4139,13 @@ static menuitem_t ID_Menu_Automap[]=
     { M_MUL2, "BLINKING LOCKED DOORS", M_ID_Automap_Blink,    'b' },
     { M_MUL2, "ROTATE MODE",           M_ID_Automap_Rotate,   'r' },
     { M_MUL2, "OVERLAY MODE",          M_ID_Automap_Overlay,  'o' },
-    { M_MUL1, "OVERLAY SHADING LEVEL", M_ID_Automap_Shading,  'o' },
+    { M_INPT, "OVERLAY SHADING LEVEL", M_ID_Automap_Shading,  'o', &M_ID_Automap_Shading_Input },
     { M_MUL2, "MOUSE PANNING MODE",    M_ID_Automap_Pan,      'm' },
     { M_SKIP, "", 0, '\0' },
     { M_MUL2, "SHOW MINIMAP",          M_ID_Automap_MiniShow,    's' },
     { M_MUL1, "MINIMAP SIZE",          M_ID_Automap_MiniSize,    'm' },
     { M_MUL1, "LINE THICKNESS",        M_ID_Automap_MiniThick,   'l' },
-    { M_MUL1, "SHADING LEVEL",         M_ID_Automap_MiniShading, 'b' },
+    { M_INPT, "SHADING LEVEL",         M_ID_Automap_MiniShading, 'b', &M_ID_Automap_MiniShading_Input },
     { M_MUL1, "ZOOM LEVEL",            M_ID_Automap_MiniZoom,    'z' },
 };
 
@@ -4146,14 +4239,13 @@ static void M_Draw_ID_Automap (void)
 
     // Overlay shading level
     sprintf(str,"%d", automap_shading);
-    M_WriteTextGlow(M_ItemRightAlign(str), 90, str,
+    M_DrawNumericItem(8, 90, str,
                         !automap_overlay ? cr[CR_DARKRED] :
                          automap_shading ==  0 ? cr[CR_RED] :
                          automap_shading == 12 ? cr[CR_YELLOW] : cr[CR_GREEN],
                             !automap_overlay ? cr[CR_RED_BRIGHT] :
                              automap_shading ==  0 ? cr[CR_RED_BRIGHT] :
-                             automap_shading == 12 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_BRIGHT],
-                                LINE_ALPHA(8));
+                             automap_shading == 12 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_BRIGHT]);
 
     // Mouse panning mode
     sprintf(str, automap_mouse_pan ? "ON" : "OFF");
@@ -4191,14 +4283,13 @@ static void M_Draw_ID_Automap (void)
 
     // Shading level
     sprintf(str,"%d", automap_mini_shading);
-    M_WriteTextGlow(M_ItemRightAlign(str), 144, str,
+    M_DrawNumericItem(14, 144, str,
                         !automap_mini ? cr[CR_DARKRED] :
                          automap_mini_shading == 0 ? cr[CR_RED] :
                          (automap_mini_shading == 1 || automap_mini_shading == 13) ? cr[CR_YELLOW] : cr[CR_GREEN],
                             !automap_mini ? cr[CR_RED_BRIGHT] :
                              automap_mini_shading == 0 ? cr[CR_RED_BRIGHT] :
-                             (automap_mini_shading == 1 || automap_mini_shading == 13) ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_BRIGHT],
-                                LINE_ALPHA(14));
+                             (automap_mini_shading == 1 || automap_mini_shading == 13) ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_BRIGHT]);
 
     // Zoom level
     sprintf(str, automap_mini_zoom ? "FIXED" : "TRACKING");
@@ -5286,12 +5377,12 @@ static void M_ID_Misc_MenuCapFps (int choice)
 static menuitem_t ID_Menu_Misc_2[]=
 {
     { M_MUL1, "ENABLE REWIND",               M_ID_Misc_RewindEnable,   'e' },
-    { M_MUL1, "REWIND INTERWAL (S)",         M_ID_Misc_RewindInterwal, 'r' },
-    { M_MUL1, "REWIND DEPTH (KEY FRAMES)",   M_ID_Misc_RewindDepth,    'r' },
-    { M_MUL1, "FULL KEY FRAME TIMEOUT (MS)", M_ID_Misc_RewindTimeout,  'f' },
+    { M_INPT, "REWIND INTERWAL (S)",         M_ID_Misc_RewindInterwal, 'r', &M_ID_Misc_RewindInterwal_Input },
+    { M_INPT, "REWIND DEPTH (KEY FRAMES)",   M_ID_Misc_RewindDepth,    'r', &M_ID_Misc_RewindDepth_Input },
+    { M_INPT, "FULL KEY FRAME TIMEOUT (MS)", M_ID_Misc_RewindTimeout,  'f', &M_ID_Misc_RewindTimeout_Input },
     { M_SKIP, "", 0, '\0' },
     { M_MUL1, "SCREENSHOT FORMAT",           M_ID_Misc_ShotFormat,     's' },
-    { M_MUL1, "", /* Dynamic string */       M_ID_Misc_ShotSetup,      's' },
+    { M_INPT, "", /* Dynamic string */       M_ID_Misc_ShotSetup,      's', &M_ID_Misc_ShotSetup_PNG_Input },
     { M_SKIP, "", 0, '\0' },
 #if defined(_WIN32) && !defined(_WIN32_WCE)
     { M_MUL1, "SHOW LAUNCHER AT STARTUP",    M_ID_Misc_Launcher,       's' },
@@ -5335,30 +5426,27 @@ static void M_Draw_ID_Misc_2 (void)
 
     // Rewind interwal (s)
     sprintf(str, "%d", rewind_interval);
-    M_WriteTextGlow(M_ItemRightAlign(str), 27, str,
+    M_DrawNumericItem(1, 27, str,
                        !rewind_enable ? cr[CR_DARKRED] :
                         rewind_interval == 600 ? cr[CR_YELLOW] : cr[CR_GREEN],
                            !rewind_enable ? cr[CR_RED_BRIGHT] : 
-                            rewind_interval == 600 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_BRIGHT],
-                                LINE_ALPHA(1));
+                            rewind_interval == 600 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_BRIGHT]);
 
     // Rewind depth (key frames)
     sprintf(str, "%d", rewind_depth);
-    M_WriteTextGlow(M_ItemRightAlign(str), 36, str,
+    M_DrawNumericItem(2, 36, str,
                        !rewind_enable ? cr[CR_DARKRED] :
                         rewind_depth == 600 ? cr[CR_YELLOW] : cr[CR_GREEN],
                            !rewind_enable ? cr[CR_RED_BRIGHT] :
-                            rewind_depth == 600 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_BRIGHT],
-                                LINE_ALPHA(2));
+                            rewind_depth == 600 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_BRIGHT]);
 
     // Full keyframe timeout (ms)
     sprintf(str, rewind_timeout == 0 ? "NO LIMIT" : "%d", rewind_timeout);
-    M_WriteTextGlow(M_ItemRightAlign(str), 45, str,
+    M_DrawNumericItem(3, 45, str,
                        !rewind_enable ? cr[CR_DARKRED] :
                         rewind_timeout == 25 ? cr[CR_YELLOW] : cr[CR_GREEN],
                            !rewind_enable ? cr[CR_RED_BRIGHT] :
-                            rewind_timeout == 25 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_BRIGHT],
-                                LINE_ALPHA(3));
+                            rewind_timeout == 25 ? cr[CR_YELLOW_BRIGHT] : cr[CR_GREEN_BRIGHT]);
 
     M_WriteTextCentered(54, "SCREENSHOTS", cr[CR_YELLOW]);
 
@@ -5377,8 +5465,8 @@ static void M_Draw_ID_Misc_2 (void)
                         NULL, cr[CR_MENU_BRIGHT5], LINE_ALPHA(6));
 
     M_snprintf(str, 4, "%d", value);
-    M_WriteTextGlow(M_ItemRightAlign(str), 72, str,
-                        cr[CR_GREEN], cr[CR_GREEN_BRIGHT], LINE_ALPHA(6));
+    M_DrawNumericItem(6, 72, str,
+                        cr[CR_GREEN], cr[CR_GREEN_BRIGHT]);
 
     // Dynamic hints for screenshot settings.
     if (itemOn == 5)
@@ -5443,9 +5531,28 @@ static void M_ID_Misc_RewindTimeout (int choice)
     rewind_timeout = M_INT_Slider(rewind_timeout, 0, 25, choice, false);
 }
 
+// [PN] The setup item edits PNG compression or JPEG quality, depending on
+// the current screenshot format, so its input description is swapped.
+static void M_ID_Misc_ShotSetup_SyncInput (void)
+{
+    const menu_input_t *const input = !strcmp(screenshots_format, "png")
+        ? &M_ID_Misc_ShotSetup_PNG_Input
+        : &M_ID_Misc_ShotSetup_JPG_Input;
+
+    for (int i = 0 ; i < ITEMCOUNT(ID_Menu_Misc_2) ; i++)
+    {
+        if (ID_Menu_Misc_2[i].routine == M_ID_Misc_ShotSetup)
+        {
+            ID_Menu_Misc_2[i].input = input;
+            break;
+        }
+    }
+}
+
 static void M_ID_Misc_ShotFormat (int choice)
 {
     screenshots_format = strcmp(screenshots_format, "png") ? "png" : "jpg";
+    M_ID_Misc_ShotSetup_SyncInput();
 }
 
 static void M_ID_Misc_ShotSetup (int choice)
@@ -5482,12 +5589,12 @@ static void M_ScrollMisc (int choice)
 static menuitem_t ID_Menu_Level_1[]=
 {
     { M_MUL2, "SKILL LEVEL",        M_ID_LevelSkill,     's' },
-    { M_MUL1, "EPISODE",            M_ID_LevelEpisode,   'e' },
-    { M_MUL1, "MAP",                M_ID_LevelMap,       'm' },
+    { M_INPT, "EPISODE",            M_ID_LevelEpisode,   'e', &M_ID_LevelEpisode_Input },
+    { M_INPT, "MAP",                M_ID_LevelMap,       'm', &M_ID_LevelMap_Input },
     { M_SKIP, "", 0, '\0' },  // PLAYER
-    { M_MUL1, "HEALTH",             M_ID_LevelHealth,    'h' },
-    { M_MUL1, "ARMOR",              M_ID_LevelArmor,     'a' },
-    { M_MUL1, "ARMOR TYPE",         M_ID_LevelArmorType, 'a' },
+    { M_INPT, "HEALTH",             M_ID_LevelHealth,    'h', &M_ID_LevelHealth_Input },
+    { M_INPT, "ARMOR",              M_ID_LevelArmor,     'a', &M_ID_LevelArmor_Input },
+    { M_INPT, "ARMOR TYPE",         M_ID_LevelArmorType, 'a', &M_ID_LevelArmorType_Input },
     { M_SKIP, "", 0, '\0' },  // WEAPONS
     { M_MUL1, "CHAINSAW",           M_ID_LevelChainsaw,  'c' },
     { M_MUL1, "SHOTGUN",            M_ID_LevelShotgun,   's' },
@@ -5525,6 +5632,8 @@ static void M_Draw_ID_Level_1 (void)
 
     st_fullupdate = true;
 
+    level_episode_enabled = (gamemode != shareware && gamemode != commercial);
+
     M_FillBackground();
     
     M_WriteTextCentered(9, "LEVEL SELECT", cr[CR_YELLOW]);
@@ -5548,46 +5657,41 @@ static void M_Draw_ID_Level_1 (void)
     sprintf(str, gamemode == shareware ? "1" :
                  gamemode == commercial ? "N/A" : "%d",
                  level_select[1]);
-    M_WriteTextGlow(M_ItemRightAlign(str), 27, str,
+    M_DrawNumericItem(1, 27, str,
                         gamemode == shareware || gamemode == commercial ? cr[CR_DARKRED] : cr[CR_RED],
-                            cr[CR_RED_BRIGHT],
-                                LINE_ALPHA(1));
+                            cr[CR_RED_BRIGHT]);
 
     // Map
     sprintf(str, "%d", level_select[2]);
-    M_WriteTextGlow(M_ItemRightAlign(str), 36, str,
+    M_DrawNumericItem(2, 36, str,
                         cr[CR_RED],
-                            cr[CR_RED_BRIGHT],
-                                LINE_ALPHA(2));
+                            cr[CR_RED_BRIGHT]);
 
     M_WriteTextCentered(45, "PLAYER", cr[CR_YELLOW]);
 
     // Health
     sprintf(str, "%d", level_select[3]);
-    M_WriteTextGlow(M_ItemRightAlign(str), 54, str,
+    M_DrawNumericItem(4, 54, str,
                         level_select[3] >  100 ? cr[CR_BLUE2] :
                         level_select[3] >=  67 ? cr[CR_GREEN] :
                         level_select[3] >=  34 ? cr[CR_YELLOW] : cr[CR_RED],
                             level_select[3] >  100 ? cr[CR_BLUE2_BRIGHT] :
                             level_select[3] >=  67 ? cr[CR_GREEN_BRIGHT] :
-                            level_select[3] >=  34 ? cr[CR_YELLOW_BRIGHT] : cr[CR_RED_BRIGHT],
-                                LINE_ALPHA(4));
+                            level_select[3] >=  34 ? cr[CR_YELLOW_BRIGHT] : cr[CR_RED_BRIGHT]);
 
     // Armor
     sprintf(str, "%d", level_select[4]);
-    M_WriteTextGlow(M_ItemRightAlign(str), 63, str,
+    M_DrawNumericItem(5, 63, str,
                         level_select[4] == 0 ? cr[CR_RED] :
                         level_select[5] == 1 ? cr[CR_GREEN] : cr[CR_BLUE2],
                             level_select[4] == 0 ? cr[CR_RED_BRIGHT] :
-                            level_select[5] == 1 ? cr[CR_GREEN_BRIGHT] : cr[CR_BLUE2_BRIGHT],
-                                LINE_ALPHA(5));
+                            level_select[5] == 1 ? cr[CR_GREEN_BRIGHT] : cr[CR_BLUE2_BRIGHT]);
 
     // Armor type
     sprintf(str, "%d", level_select[5]);
-    M_WriteTextGlow(M_ItemRightAlign(str), 72, str,
+    M_DrawNumericItem(6, 72, str,
                         level_select[5] == 1 ? cr[CR_GREEN] : cr[CR_BLUE2],
-                            level_select[5] == 1 ? cr[CR_GREEN_BRIGHT] : cr[CR_BLUE2_BRIGHT],
-                                LINE_ALPHA(6));
+                            level_select[5] == 1 ? cr[CR_GREEN_BRIGHT] : cr[CR_BLUE2_BRIGHT]);
 
     M_WriteTextCentered(81, "WEAPONS", cr[CR_YELLOW]);
 
@@ -5669,15 +5773,22 @@ static void M_ID_LevelEpisode (int choice)
         return;
     }
 
-    level_select[1] = M_INT_Slider(level_select[1], 1,
-                                   sigil ? 5 :
-                                   gamemode == retail ? 4 : 3, choice, false);
+    const int max = sigil ? 5 : gamemode == retail ? 4 : 3;
+
+    if (choice == -1 && level_select[1] > max)
+        level_select[1] = max;
+
+    level_select[1] = M_INT_Slider(level_select[1], 1, max, choice, false);
 }
 
 static void M_ID_LevelMap (int choice)
 {
-    level_select[2] = M_INT_Slider(level_select[2], 1,
-                                   gamemode == commercial ? 32 : 9, choice, false);
+    const int max = gamemode == commercial ? 32 : 9;
+
+    if (choice == -1 && level_select[2] > max)
+        level_select[2] = max;
+
+    level_select[2] = M_INT_Slider(level_select[2], 1, max, choice, false);
 }
 
 static void M_ID_LevelHealth (int choice)
@@ -5741,10 +5852,10 @@ static void M_ID_LevelBFG9000 (int choice)
 static menuitem_t ID_Menu_Level_2[]=
 {
     { M_MUL1, "BACKPACK",            M_ID_LevelBackpack,      'b' },
-    { M_MUL1, "BULLETS",             M_ID_LevelBullets,       'b' },
-    { M_MUL1, "SHELLS",              M_ID_LevelShells,        's' },
-    { M_MUL1, "ROCKETS",             M_ID_LevelRockets,       'r' },
-    { M_MUL1, "CELLS",               M_ID_LevelCells,         'c' },
+    { M_INPT, "BULLETS",             M_ID_LevelBullets,       'b', &M_ID_LevelBullets_Input },
+    { M_INPT, "SHELLS",              M_ID_LevelShells,        's', &M_ID_LevelShells_Input },
+    { M_INPT, "ROCKETS",             M_ID_LevelRockets,       'r', &M_ID_LevelRockets_Input },
+    { M_INPT, "CELLS",               M_ID_LevelCells,         'c', &M_ID_LevelCells_Input },
     { M_SKIP, "", 0, '\0' },  // KEYS
     { M_MUL1, "BLUE KEYCARD",        M_ID_LevelBlueKeycard,   'b' },
     { M_MUL1, "YELLOW KEYCARD",      M_ID_LevelYellowKeycard, 'y' },
@@ -5792,47 +5903,43 @@ static void M_Draw_ID_Level_2 (void)
 
     // Bullets
     sprintf(str, "%d", level_select[14]);
-    M_WriteTextGlow(M_ItemRightAlign(str), 27, str,
+    M_DrawNumericItem(1, 27, str,
                         level_select[14]  < 200 / 4 ? cr[CR_RED] :
                         level_select[14]  < 200 / 2 ? cr[CR_YELLOW] :
                         level_select[14] <= 200     ? cr[CR_GREEN] : cr[CR_BLUE2],
                             level_select[14]  < 200 / 4 ? cr[CR_RED_BRIGHT] :
                             level_select[14]  < 200 / 2 ? cr[CR_YELLOW_BRIGHT] :
-                            level_select[14] <= 200     ? cr[CR_GREEN_BRIGHT] : cr[CR_BLUE2_BRIGHT],    
-                                LINE_ALPHA(1));
+                            level_select[14] <= 200     ? cr[CR_GREEN_BRIGHT] : cr[CR_BLUE2_BRIGHT]);
 
     // Shells
     sprintf(str, "%d", level_select[15]);
-    M_WriteTextGlow(M_ItemRightAlign(str), 36, str,
+    M_DrawNumericItem(2, 36, str,
                         level_select[15]  < 50 / 4 ? cr[CR_RED] :
                         level_select[15]  < 50 / 2 ? cr[CR_YELLOW] :
                         level_select[15] <= 50     ? cr[CR_GREEN] : cr[CR_BLUE2],
                             level_select[15]  < 50 / 4 ? cr[CR_RED_BRIGHT] :
                             level_select[15]  < 50 / 2 ? cr[CR_YELLOW_BRIGHT] :
-                            level_select[15] <= 50     ? cr[CR_GREEN_BRIGHT] : cr[CR_BLUE2_BRIGHT],
-                                LINE_ALPHA(2));
+                            level_select[15] <= 50     ? cr[CR_GREEN_BRIGHT] : cr[CR_BLUE2_BRIGHT]);
 
     // Rockets
     sprintf(str, "%d", level_select[16]);
-    M_WriteTextGlow(M_ItemRightAlign(str), 45, str,
+    M_DrawNumericItem(3, 45, str,
                         level_select[16]  < 50 / 4 ? cr[CR_RED] :
                         level_select[16]  < 50 / 2 ? cr[CR_YELLOW] :
                         level_select[16] <= 50     ? cr[CR_GREEN] : cr[CR_BLUE2],
                             level_select[16]  < 50 / 4 ? cr[CR_RED_BRIGHT] :
                             level_select[16]  < 50 / 2 ? cr[CR_YELLOW_BRIGHT] :
-                            level_select[16] <= 50     ? cr[CR_GREEN_BRIGHT] : cr[CR_BLUE2_BRIGHT],
-                                LINE_ALPHA(3));
+                            level_select[16] <= 50     ? cr[CR_GREEN_BRIGHT] : cr[CR_BLUE2_BRIGHT]);
 
     // Cells
     sprintf(str, "%d", level_select[17]);
-    M_WriteTextGlow(M_ItemRightAlign(str), 54, str,
+    M_DrawNumericItem(4, 54, str,
                         level_select[17]  < 300 / 4 ? cr[CR_RED] :
                         level_select[17]  < 300 / 2 ? cr[CR_YELLOW] :
                         level_select[17] <= 300     ? cr[CR_GREEN] : cr[CR_BLUE2],
                             level_select[17]  < 300 / 4 ? cr[CR_RED_BRIGHT] :
                             level_select[17]  < 300 / 2 ? cr[CR_YELLOW_BRIGHT] :
-                            level_select[17] <= 300     ? cr[CR_GREEN_BRIGHT] : cr[CR_BLUE2_BRIGHT],
-                                LINE_ALPHA(4));
+                            level_select[17] <= 300     ? cr[CR_GREEN_BRIGHT] : cr[CR_BLUE2_BRIGHT]);
 
     M_WriteTextCentered(63, "KEYS", cr[CR_YELLOW]);
 
@@ -5926,26 +6033,42 @@ static void M_ID_LevelBackpack (int choice)
 
 static void M_ID_LevelBullets (int choice)
 {
-    level_select[14] = M_INT_Slider(level_select[14], 0,
-                                    level_select[13] ? 400 : 200, choice, false);
+    const int max = level_select[13] ? 400 : 200;
+
+    if (choice == -1 && level_select[14] > max)
+        level_select[14] = max;
+
+    level_select[14] = M_INT_Slider(level_select[14], 0, max, choice, false);
 }
 
 static void M_ID_LevelShells (int choice)
 {
-    level_select[15] = M_INT_Slider(level_select[15], 0,
-                                    level_select[13] ? 100 : 50, choice, false);
+    const int max = level_select[13] ? 100 : 50;
+
+    if (choice == -1 && level_select[15] > max)
+        level_select[15] = max;
+
+    level_select[15] = M_INT_Slider(level_select[15], 0, max, choice, false);
 }
 
 static void M_ID_LevelRockets (int choice)
 {
-    level_select[16] = M_INT_Slider(level_select[16], 0,
-                                    level_select[13] ? 100 : 50, choice, false);
+    const int max = level_select[13] ? 100 : 50;
+
+    if (choice == -1 && level_select[16] > max)
+        level_select[16] = max;
+
+    level_select[16] = M_INT_Slider(level_select[16], 0, max, choice, false);
 }
 
 static void M_ID_LevelCells (int choice)
 {
-    level_select[17] = M_INT_Slider(level_select[17], 0,
-                                    level_select[13] ? 600 : 300, choice, false);
+    const int max = level_select[13] ? 600 : 300;
+
+    if (choice == -1 && level_select[17] > max)
+        level_select[17] = max;
+
+    level_select[17] = M_INT_Slider(level_select[17], 0, max, choice, false);
 }
 
 static void M_ID_LevelBlueKeycard (int choice)
@@ -7226,6 +7349,9 @@ M_StartMessage
   void		(*routine)(int),
   boolean	input )
 {
+    // [PN] A message needs all keys, so stop typing the value.
+    M_StopNumericInput();
+
     messageLastMenuActive = menuactive;
     messageToPrint = 1;
     messageString = string;
@@ -7845,6 +7971,144 @@ static int G_GotoNextLevel (void)
     return true;
 }
 
+// -----------------------------------------------------------------------------
+// [PN] Numeric text input for M_INPT menu items
+// -----------------------------------------------------------------------------
+
+static void M_StopNumericInput (void)
+{
+    numInputEnter = false;
+    numInputItem = -1;
+    numInputLength = 0;
+    numInputString[0] = '\0';
+    numInputDesc = NULL;
+}
+
+static void M_StartNumericInput (const int itemNum)
+{
+    const menuitem_t *const item = &currentMenu->menuitems[itemNum];
+
+    // Do not start editing a value the item refuses to change right now,
+    // e.g. the framerate limit while the framerate is capped.
+    if (item->input == NULL
+    || (item->input->enabled && !*item->input->enabled))
+    {
+        S_StartSound(NULL, sfx_oof);
+        return;
+    }
+
+    numInputEnter = true;
+    numInputItem = itemNum;
+    numInputDesc = item->input;
+    numInputLength = 0;
+    numInputString[0] = '\0';
+
+    // Allow as many digits as the largest value has.
+    numInputMaxLength = 1;
+    for (int max = numInputDesc->max ; max >= 10 ; max /= 10)
+    {
+        numInputMaxLength++;
+    }
+
+    // Keep the cursor on the item and hide the mouse pointer while typing.
+    menu_mouse_allow = false;
+
+    S_StartSound(NULL, sfx_swtchn);
+}
+
+static void M_CommitNumericInput (void)
+{
+    if (numInputString[0] != '\0')
+    {
+        int value = atoi(numInputString);
+
+        value = BETWEEN(numInputDesc->min, numInputDesc->max, value);
+        *numInputDesc->value = value;
+
+        // Let the menu routine normalize the value and apply any side effects.
+        currentMenu->menuitems[numInputItem].routine(-1);
+
+        S_StartSound(NULL, sfx_stnmov);
+    }
+
+    M_StopNumericInput();
+}
+
+// Returns the digit of a key press, or -1 if the key is not a digit.
+static int M_NumericKeyToDigit (const int key, const int ch)
+{
+    if (key >= '0' && key <= '9')
+    {
+        return key - '0';
+    }
+
+    if (key >= KEYN_0 && key <= KEYN_9)
+    {
+        return key - KEYN_0;
+    }
+
+    if (ch >= '0' && ch <= '9')
+    {
+        return ch - '0';
+    }
+
+    return -1;
+}
+
+static void M_NumericInputResponder (const event_t *const ev)
+{
+    if (ev->type == ev_mouse)
+    {
+        // Right mouse button cancels editing, like Escape.
+        if (ev->data1 & 2)
+        {
+            M_StopNumericInput();
+            S_StartSound(NULL, sfx_swtchx);
+        }
+
+        return;
+    }
+
+    if (ev->type != ev_keydown)
+    {
+        return;
+    }
+
+    const int key = ev->data1;
+    const int ch  = ev->data2;
+
+    if (key == KEY_ESCAPE || key == key_menu_abort)
+    {
+        M_StopNumericInput();
+        S_StartSound(NULL, sfx_swtchx);
+        return;
+    }
+
+    if (key == KEY_ENTER || key == key_menu_forward)
+    {
+        M_CommitNumericInput();
+        return;
+    }
+
+    if (key == KEY_BACKSPACE)
+    {
+        if (numInputLength > 0)
+        {
+            numInputString[--numInputLength] = '\0';
+        }
+
+        return;
+    }
+
+    const int digit = M_NumericKeyToDigit(key, ch);
+
+    if (digit >= 0 && numInputLength < numInputMaxLength)
+    {
+        numInputString[numInputLength++] = '0' + digit;
+        numInputString[numInputLength] = '\0';
+    }
+}
+
 
 //
 // CONTROL PANEL
@@ -7902,6 +8166,13 @@ boolean M_Responder (event_t* ev)
             M_QuitDOOM(0);
         }
 
+        return true;
+    }
+
+    // [PN] Numeric input consumes every event until committed or canceled.
+    if (numInputEnter)
+    {
+        M_NumericInputResponder(ev);
         return true;
     }
 
@@ -8647,6 +8918,12 @@ boolean M_Responder (event_t* ev)
         {
             currentMenu->lastOn = itemOn;
 
+            if (currentMenu->menuitems[itemOn].status == STS_INPT)
+            {
+                // [PN] Enter or left click starts typing the value.
+                M_StartNumericInput(itemOn);
+            }
+            else
             if (currentMenu->menuitems[itemOn].status == STS_MUL1
             ||  currentMenu->menuitems[itemOn].status == STS_MUL2)
             {
@@ -9017,6 +9294,7 @@ void M_Drawer (void)
 //
 static void M_ClearMenus (void)
 {
+    M_StopNumericInput();
     menuactive = 0;
     menu_mouse_allow = false;  // [JN] Hide cursor on closing menu.
 }
@@ -9029,6 +9307,7 @@ static void M_ClearMenus (void)
 //
 static void M_SetupNextMenu(menu_t *menudef)
 {
+    M_StopNumericInput();
     currentMenu = menudef;
     M_Reset_Line_Glow();
     itemOn = currentMenu->lastOn;
@@ -9048,7 +9327,11 @@ void M_Ticker (void)
     }
     
     // [JN] Call the menu control routine for mouse input.
-    M_ID_MenuMouseControl();
+    // [PN] Not while typing: the selection must stay on the edited item.
+    if (!numInputEnter)
+    {
+        M_ID_MenuMouseControl();
+    }
     
     if (--skullAnimCounter <= 0)
     {
@@ -9057,10 +9340,13 @@ void M_Ticker (void)
     }
 
     // [JN] Cursor glowing animation:
-    cursor_tics += cursor_direction ? -1 : 1;
-    if (cursor_tics == 0 || cursor_tics == 15)
+    if (!numInputEnter)
     {
-        cursor_direction = !cursor_direction;
+        cursor_tics += cursor_direction ? -1 : 1;
+        if (cursor_tics == 0 || cursor_tics == 15)
+        {
+            cursor_direction = !cursor_direction;
+        }
     }
 
     // [JN] Menu item fading effect:
@@ -9100,6 +9386,10 @@ void M_Init (void)
     messageString = NULL;
     messageLastMenuActive = menuactive;
     quickSaveSlot = -1;
+
+    // [PN] Initialize numeric input functions.
+    M_StopNumericInput();
+    M_ID_Misc_ShotSetup_SyncInput();
 
     // [JN] Set cursor position in skill menu to default skill level.
     NewDef.lastOn = level_select[0] = gp_default_skill;
