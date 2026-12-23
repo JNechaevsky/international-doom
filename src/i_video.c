@@ -3264,23 +3264,35 @@ static void I_GetEvent(void)
                 break;
 
             case SDL_MOUSEMOTION:
-                if (menu_mouse_allow && window_focused)
+                if (window_focused)
                 {
-                    // [PN] Get mouse coordinates for menu control
-                    if (vid_aspect_ratio_correct == 0)
+                    // [PN] Fast polling consumes the relative mouse state every frame,
+                    // so I_ReadMouse() may never see movement at tic rate. Enable menu
+                    // mouse control from real motion events instead.
+                    if (usemouse && !nomouse
+                    && (sdlevent.motion.xrel != 0 || sdlevent.motion.yrel != 0))
                     {
-                        // [PN] Free resize: map window coords → game coords
-                        I_WindowToGameCursorPosition(sdlevent.motion.x, sdlevent.motion.y,
-                                                     &menu_mouse_x, &menu_mouse_y);
+                        menu_mouse_allow = true;
                     }
-                    else
+
+                    if (menu_mouse_allow)
                     {
-                        const float div_factor = (vid_aspect_ratio_correct == 1) ? 1.2f : 1.0f;
-                        menu_mouse_x = sdlevent.motion.x;
-                        menu_mouse_y = (int)(sdlevent.motion.y / div_factor);
+                        // [PN] Get mouse coordinates for menu control
+                        if (vid_aspect_ratio_correct == 0)
+                        {
+                            // [PN] Free resize: map window coords to game coords
+                            I_WindowToGameCursorPosition(sdlevent.motion.x, sdlevent.motion.y,
+                                                         &menu_mouse_x, &menu_mouse_y);
+                        }
+                        else
+                        {
+                            const float div_factor = (vid_aspect_ratio_correct == 1) ? 1.2f : 1.0f;
+                            menu_mouse_x = sdlevent.motion.x;
+                            menu_mouse_y = (int)(sdlevent.motion.y / div_factor);
+                        }
+                        // [JN] Get mouse coordinates for SDL control
+                        SDL_GetMouseState(&menu_mouse_x_sdl, &menu_mouse_y_sdl);
                     }
-                    // [JN] Get mouse coordinates for SDL control
-                    SDL_GetMouseState(&menu_mouse_x_sdl, &menu_mouse_y_sdl);
                 }
                 break;
 
