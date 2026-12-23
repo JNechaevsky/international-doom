@@ -23,10 +23,12 @@
 #include "doomstat.h"
 #include "i_swap.h"
 #include "i_system.h"
+#include "i_threads.h"
 #include "m_misc.h"
 #include "p_local.h"
 #include "r_collight.h"
 #include "v_trans.h"
+#include "v_png.h"
 #include "v_video.h"
 #include "z_zone.h"
 
@@ -527,6 +529,24 @@ byte *R_GetColumn (int tex, int col)
     return texturecomposite2[tex] + ofs;
 }
 
+// [PN] R_InitColumnMap: resolve per-texture column data once for the wall hot path;
+// build the composite here, on the main thread, if it is missing.
+
+void R_InitColumnMap (int tex, r_columnmap_t *const map)
+{
+    map->texnum = tex;
+    map->width = texturewidth[tex];
+    map->mask = texturewidthmask[tex];
+
+    if (texturecomposite2[tex] == NULL)
+    {
+        R_GetColumn(tex, 0);
+    }
+
+    map->columnofs = texturecolumnofs2[tex];
+    map->base = texturecomposite2[tex];
+}
+
 // -----------------------------------------------------------------------------
 // R_GetColumnMod
 //  [crispy] wrapping column getter function for composited translucent mid-textures on 2S walls
@@ -938,11 +958,48 @@ static void R_InitSpriteLumps (void)
         if (!(i & 63))
             printf(".");
 
-        patch_t *patch = W_CacheLumpNum(firstspritelump + i, PU_CACHE);
-        spritewidth[i] = SHORT(patch->width) << FRACBITS;
-        spriteheight[i] = SHORT(patch->height) << FRACBITS;
-        spriteoffset[i] = SHORT(patch->leftoffset) << FRACBITS;
-        spritetopoffset[i] = SHORT(patch->topoffset) << FRACBITS;
+        const int lumpnum = firstspritelump + i;
+        const lumpinfo_t *const lump = lumpinfo[lumpnum];
+        short header[4];
+        boolean have_header = false;
+
+        // [PN] Read only the four patch header shorts; PNG/cached lumps take the cache path.
+        if (lump->cache == NULL && lump->size >= (int)sizeof(header))
+        {
+            const byte *raw = NULL;
+
+            if (lump->wad_file->mapped != NULL)
+            {
+                raw = lump->wad_file->mapped + lump->position;
+            }
+            else if (W_Read(lump->wad_file, (unsigned int)lump->position,
+                            header, sizeof(header)) == sizeof(header))
+            {
+                raw = (const byte *)header;
+            }
+
+            if (raw != NULL && !V_IsPNGImage(raw, lump->size))
+            {
+                memcpy(header, raw, sizeof(header));
+                have_header = true;
+            }
+        }
+
+        if (!have_header)
+        {
+            patch_t *patch = W_CacheLumpNum(lumpnum, PU_CACHE);
+
+            spritewidth[i] = SHORT(patch->width) << FRACBITS;
+            spriteheight[i] = SHORT(patch->height) << FRACBITS;
+            spriteoffset[i] = SHORT(patch->leftoffset) << FRACBITS;
+            spritetopoffset[i] = SHORT(patch->topoffset) << FRACBITS;
+            continue;
+        }
+
+        spritewidth[i] = SHORT(header[0]) << FRACBITS;
+        spriteheight[i] = SHORT(header[1]) << FRACBITS;
+        spriteoffset[i] = SHORT(header[2]) << FRACBITS;
+        spritetopoffset[i] = SHORT(header[3]) << FRACBITS;
     }
 }
 
@@ -1337,12 +1394,36 @@ void R_InitColormaps (void)
 	// Ensure the result stays within 0-255.
 	shadow_alpha = (uint8_t)BETWEEN(0, 255 - (32 * vid_contrast), 0x80 / vid_contrast);
 	fuzz_alpha = (uint8_t)BETWEEN(0, 255 - (8 * vid_contrast), 0xD3 / vid_contrast);
+
+	// [PN] pal_color and shadow/fuzz alphas rebuilt: cached HUD overlays must re-render.
+	v_palette_epoch++;
 }
 
 // -----------------------------------------------------------------------------
 // R_InitHSVColors
 //  [crispy] initialize color translation and color strings tables
 // -----------------------------------------------------------------------------
+
+// [PN] One task fills one colour translation row; rows are independent 256-byte tables.
+
+typedef struct
+{
+    byte   *playpal;
+    boolean keepgray109;
+} hsv_color_job_t;
+
+static void R_BuildHSVColorRange (void *userdata, const int start, const int end)
+{
+    const hsv_color_job_t *const job = (const hsv_color_job_t *)userdata;
+
+    for (int i = start; i < end; ++i)
+    {
+        for (int j = 0; j < 256; ++j)
+        {
+            cr[i][j] = V_Colorize(job->playpal, i, j, job->keepgray109);
+        }
+    }
+}
 
 static void R_InitHSVColors (void)
 {
@@ -1353,13 +1434,11 @@ static void R_InitHSVColors (void)
         crstr = I_Realloc(NULL, CRMAX * sizeof(*crstr));
 
     // [crispy] CRMAX - 2: don't override the original GREN and BLUE2 Boom tables
+    hsv_color_job_t job = { playpal, kg };
+    I_ThreadsRunRange(CRMAX - 2, 1, R_BuildHSVColorRange, &job);
+
     for (int i = 0; i < CRMAX - 2; ++i)
     {
-        for (int j = 0; j < 256; ++j)
-        {
-            cr[i][j] = V_Colorize(playpal, i, j, kg);
-        }
-
         char buf[3] = { cr_esc, (char)('0' + i), 0 };
         crstr[i] = M_StringDuplicate(buf);
     }

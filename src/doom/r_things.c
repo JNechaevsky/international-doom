@@ -22,6 +22,8 @@
 #include <string.h>
 
 #include "doomstat.h"
+#include "p_local.h"
+#include "m_bbox.h"
 #include "deh_main.h"
 #include "i_swap.h"
 #include "i_system.h"
@@ -44,8 +46,8 @@
 fixed_t pspritescale;
 fixed_t pspriteiscale;
 
-static lighttable_t **spritelights;
-static int spritecolorbank;
+static R_TLS lighttable_t **spritelights;
+static R_TLS int spritecolorbank;
 
 // constant arrays used for psprite clipping and initializing clipping
 int negonearray[MAXWIDTH];       // [crispy] 32-bit integer math
@@ -58,8 +60,12 @@ static spriteframe_t sprtemp[29];
 static int            maxframe;
 static const char    *spritename;
 
-static size_t num_vissprite, num_vissprite_alloc, num_vissprite_ptrs; // killough
-static vissprite_t *vissprites, **vissprite_ptrs;                     // killough
+static R_TLS size_t num_vissprite, num_vissprite_alloc, num_vissprite_ptrs; // killough
+static R_TLS vissprite_t *vissprites, **vissprite_ptrs;                     // killough
+
+// [PN] Slab contexts: pinned sprite patches, filled once on main, read-only in workers.
+static void **slab_sprpatch;
+static int slab_sprpatch_num;
 
 typedef struct drawseg_xrange_item_s
 {
@@ -74,20 +80,47 @@ typedef struct drawsegs_xrange_s
 } drawsegs_xrange_t;
 
 #define DS_RANGES_COUNT 3
-static drawsegs_xrange_t drawsegs_xranges[DS_RANGES_COUNT];
-static const drawseg_xrange_item_t *drawsegs_xrange;
-static unsigned int drawsegs_xrange_size = 0;
-static int drawsegs_xrange_count = 0;
+static R_TLS drawsegs_xrange_t drawsegs_xranges[DS_RANGES_COUNT];
+static R_TLS const drawseg_xrange_item_t *drawsegs_xrange;
+static R_TLS unsigned int drawsegs_xrange_size = 0;
+static R_TLS int drawsegs_xrange_count = 0;
 
-// [PN] Nearby sprite queue (Woof-style idea adapted for vanilla sector links).
-static mobj_t **nearby_sprites = NULL;
-static size_t nearby_sprites_count = 0;
-static size_t nearby_sprites_capacity = 0;
-static mobj_t **nearby_sprites_seen = NULL;
-static size_t nearby_sprites_seen_size = 0;
-static unsigned int *nearby_adj_marks = NULL;
-static size_t nearby_adj_marks_size = 0;
-static unsigned int nearby_adj_mark_id = 1;
+// [PN] Per-column-band lists of obscuring drawsegs (nearest first): a sprite
+// scans only the band(s) it overlaps instead of half the screen. Two-band
+// windows cover a sprite crossing one band boundary, so no merging is needed.
+
+#define DS_BUCKET_WIDTH 64
+#define DS_BUCKETS_MAX  64
+
+typedef struct
+{
+    drawseg_xrange_item_t *items;
+    int count;
+    int capacity;
+} drawsegs_bucket_t;
+
+static R_TLS drawsegs_bucket_t drawsegs_buckets[DS_BUCKETS_MAX];
+static R_TLS drawsegs_bucket_t drawsegs_windows[DS_BUCKETS_MAX];
+static R_TLS int drawsegs_numbuckets;
+
+static void R_DrawsegListAdd (drawsegs_bucket_t *const list,
+                              const drawseg_xrange_item_t *const item)
+{
+    if (list->count >= list->capacity)
+    {
+        list->capacity = list->capacity ? list->capacity * 2 : 64;
+        list->items = I_Realloc(list->items,
+            (size_t)list->capacity * sizeof(*list->items));
+    }
+    list->items[list->count++] = *item;
+}
+
+// [PN] Nearby sprite queue (vanilla sector links).
+static R_TLS mobj_t **nearby_sprites = NULL;
+static R_TLS size_t nearby_sprites_count = 0;
+static R_TLS size_t nearby_sprites_capacity = 0;
+static R_TLS mobj_t **nearby_sprites_seen = NULL;
+static R_TLS size_t nearby_sprites_seen_size = 0;
 
 
 // -----------------------------------------------------------------------------
@@ -161,41 +194,6 @@ static boolean R_NearbySeenInsert(mobj_t *const thing)
 
     nearby_sprites_seen[pos] = thing;
     return true;
-}
-
-// -----------------------------------------------------------------------------
-// R_NearbyEnsureAdjMarkTable
-// [PN] Ensures temporary per-source-sector adjacent-sector mark table exists.
-// -----------------------------------------------------------------------------
-
-static void R_NearbyEnsureAdjMarkTable(void)
-{
-    if (nearby_adj_marks_size >= (size_t) numsectors)
-    {
-        return;
-    }
-
-    const size_t old_size = nearby_adj_marks_size;
-    nearby_adj_marks = I_Realloc(nearby_adj_marks, (size_t) numsectors * sizeof(*nearby_adj_marks));
-    memset(nearby_adj_marks + old_size, 0,
-           ((size_t) numsectors - old_size) * sizeof(*nearby_adj_marks));
-    nearby_adj_marks_size = (size_t) numsectors;
-}
-
-// -----------------------------------------------------------------------------
-// R_NearbyBeginAdjPass
-// [PN] Starts a new "seen adjacent sectors" pass for current source sector.
-// -----------------------------------------------------------------------------
-
-static void R_NearbyBeginAdjPass(void)
-{
-    nearby_adj_mark_id++;
-
-    if (nearby_adj_mark_id == 0)
-    {
-        memset(nearby_adj_marks, 0, nearby_adj_marks_size * sizeof(*nearby_adj_marks));
-        nearby_adj_mark_id = 1;
-    }
 }
 
 // -----------------------------------------------------------------------------
@@ -391,6 +389,7 @@ static void R_InitSpriteDefs (const char **namelist)
         if (maxframe == -1)
         {
             sprites[i].numframes = 0;
+            sprites[i].maxradius = 0;
             continue;
         }
 
@@ -441,6 +440,29 @@ static void R_InitSpriteDefs (const char **namelist)
         sprites[i].numframes = maxframe;
         sprites[i].spriteframes = Z_Malloc(maxframe * sizeof(spriteframe_t), PU_STATIC, NULL);
         memcpy(sprites[i].spriteframes, sprtemp, maxframe * sizeof(spriteframe_t));
+
+        // [PN] Widest visual half-extent of any frame, used by the wide-sprite
+        // sector index (same idea as Woof/RNR spritedef_t::maxradius).
+        fixed_t maxradius = 0;
+
+        for (frame = 0; frame < maxframe; frame++)
+        {
+            for (rotation = 0; rotation < 16; rotation++)
+            {
+                const int l = sprtemp[frame].lump[rotation];
+
+                if (l < 0)
+                    continue;
+
+                const fixed_t extent = MAX(spriteoffset[l],
+                                           spritewidth[l] - spriteoffset[l]);
+
+                if (extent > maxradius)
+                    maxradius = extent;
+            }
+        }
+
+        sprites[i].maxradius = maxradius;
     }
 }
 
@@ -464,6 +486,39 @@ void R_InitSprites (const char **namelist)
 // Called at frame start.
 // -----------------------------------------------------------------------------
 
+// [PN] Slab contexts use per-thread sector stamps: sec->validcount would race.
+static R_TLS byte *r_sector_stamp;
+static R_TLS int   r_sector_stamp_size;
+
+int R_SectorVisited (const sector_t *sec)
+{
+    if (!r_slab_active)
+    {
+        return sec->validcount == validcount;
+    }
+
+    const int idx = (int)(sec - sectors);
+
+    return (unsigned int)idx < (unsigned int)r_sector_stamp_size
+        && r_sector_stamp[idx] != 0;
+}
+
+void R_MarkSectorVisited (sector_t *sec)
+{
+    if (!r_slab_active)
+    {
+        sec->validcount = validcount;
+        return;
+    }
+
+    const int idx = (int)(sec - sectors);
+
+    if ((unsigned int)idx < (unsigned int)r_sector_stamp_size)
+    {
+        r_sector_stamp[idx] = 1;
+    }
+}
+
 void R_ClearSprites (void)
 {
     num_vissprite = 0;  // [JN] killough
@@ -473,6 +528,19 @@ void R_ClearSprites (void)
     {
         memset(nearby_sprites_seen, 0,
                nearby_sprites_seen_size * sizeof(*nearby_sprites_seen));
+    }
+
+    if (r_slab_active)
+    {
+        if (r_sector_stamp_size < numsectors)
+        {
+            r_sector_stamp = I_Realloc(r_sector_stamp, (size_t)numsectors);
+            r_sector_stamp_size = numsectors;
+        }
+        if (r_sector_stamp_size > 0)
+        {
+            memset(r_sector_stamp, 0, (size_t)r_sector_stamp_size);
+        }
     }
 }
 
@@ -502,8 +570,8 @@ static vissprite_t *const R_NewVisSprite (void)
 // Masked means: partly transparent, i.e. stored in posts/runs of opaque pixels.
 // -----------------------------------------------------------------------------
 
-int *mfloorclip;    // [crispy] 32-bit integer math
-int *mceilingclip;  // [crispy] 32-bit integer math
+R_TLS int *mfloorclip;    // [crispy] 32-bit integer math
+R_TLS int *mceilingclip;  // [crispy] 32-bit integer math
 
 R_TLS fixed_t spryscale;
 R_TLS int64_t sprtopscreen; // [crispy] 64-bit integer math
@@ -541,9 +609,10 @@ static inline void R_RememberSprunColumn(int floor_clip, int ceiling_clip)
     sprun_prev_bm = dc_brightmap;
 }
 
-static inline boolean R_CanCopySprunColumn(int floor_clip, int ceiling_clip)
+static inline boolean R_CanCopySprunColumn(int floor_clip, int ceiling_clip,
+                                           void (*drawfunc)(void))
 {
-    return colfunc == basecolfunc
+    return drawfunc == basecolfunc
         && dc_x == sprun_prev_x + 1
         && floor_clip == sprun_prev_floor
         && ceiling_clip == sprun_prev_ceil
@@ -601,16 +670,17 @@ static void R_CopySprunColumn(int floor_clip, int ceiling_clip)
     }
 }
 
-void R_DrawMaskedColumn (const column_t *const column)
+// [PN] Masked column with explicit clip bounds, shared by the classic caller and column-range workers.
+void R_DrawMaskedColumnClipped (const column_t *const column,
+                                const int floor_clip, const int ceiling_clip,
+                                void (*drawfunc)(void))
 {
     int64_t topscreen;    // [crispy] 64-bit integer math
     int64_t bottomscreen; // [crispy] 64-bit integer math
     fixed_t basetexturemid;
-    int     top = -1;
+    int     tex_top = -1;
 
     // [PN] Cache global variables to reduce memory access latency
-    const int floor_clip = mfloorclip[dc_x];
-    const int ceiling_clip = mceilingclip[dc_x];
     const byte *cur_column = (const byte *)column;
     const fixed_t l_scale = spryscale;
     const int64_t l_sprtopscreen = sprtopscreen;
@@ -627,7 +697,7 @@ void R_DrawMaskedColumn (const column_t *const column)
     if (same_key && sprun_count >= 0)
     {
         // [PN] Exact opaque repeat: copy the adjacent framebuffer column.
-        if (R_CanCopySprunColumn(floor_clip, ceiling_clip))
+        if (R_CanCopySprunColumn(floor_clip, ceiling_clip, drawfunc))
         {
             R_CopySprunColumn(floor_clip, ceiling_clip);
             sprun_prev_x = dc_x;
@@ -651,7 +721,7 @@ void R_DrawMaskedColumn (const column_t *const column)
                 dc_yh = yh;
                 dc_source = sprun[i].src;
                 dc_texturemid = sprun[i].texmid;
-                colfunc();
+                drawfunc();
             }
         }
 
@@ -692,17 +762,17 @@ void R_DrawMaskedColumn (const column_t *const column)
         }
 
         // [crispy] support for DeePsea tall patches
-        if (col->topdelta <= top)
+        if (col->topdelta <= tex_top)
         {
-            top += col->topdelta;
+            tex_top += col->topdelta;
         }
         else
         {
-            top = col->topdelta;
+            tex_top = col->topdelta;
         }
 
         // [PN] Calculate screen coordinates using cached scale
-        int64_t scale_top = (int64_t)l_scale * top;
+        int64_t scale_top = (int64_t)l_scale * tex_top;
         topscreen = l_sprtopscreen + scale_top;
         bottomscreen = topscreen + (int64_t)l_scale * col->length;
 
@@ -717,7 +787,7 @@ void R_DrawMaskedColumn (const column_t *const column)
                 sprun[sprun_count].yl = yl;
                 sprun[sprun_count].yh = yh;
                 sprun[sprun_count].src = cur_column + 3;
-                sprun[sprun_count].texmid = basetexturemid - (top << FRACBITS);
+                sprun[sprun_count].texmid = basetexturemid - (tex_top << FRACBITS);
                 sprun_count++;
             }
             else
@@ -743,10 +813,11 @@ void R_DrawMaskedColumn (const column_t *const column)
             dc_yl = yl;
             dc_yh = yh;
             dc_source = (byte *)col + 3;
-            dc_texturemid = basetexturemid - (top << FRACBITS);
+            dc_texturemid = basetexturemid - (tex_top << FRACBITS);
+
 
             // Drawn by either R_DrawColumn or (SHADOW) R_DrawFuzzColumn.
-            colfunc();
+            drawfunc();
         }
 
         // [PN] Advance pointer using byte arithmetic
@@ -757,22 +828,26 @@ void R_DrawMaskedColumn (const column_t *const column)
     R_RememberSprunColumn(floor_clip, ceiling_clip);
 }
 
+void R_DrawMaskedColumn (const column_t *const column)
+{
+    R_DrawMaskedColumnClipped(column, mfloorclip[dc_x], mceilingclip[dc_x], colfunc);
+}
+
 // -----------------------------------------------------------------------------
 // R_SpriteColumnColormap
 //  [PN] Selects a lighting colormap for a single sprite screen column based
 //  on the sector lightlevel at the world position that this column "hits".
 // -----------------------------------------------------------------------------
 
-inline static lighttable_t *const R_SpriteColumnColormap(const vissprite_t *const vis,
-                                                         const int x,
-                                                         lighttable_t *const fallback)
+inline static lighttable_t *const R_SpriteColumnColormapFor(const mobj_t *const thing,
+                                                            const fixed_t vis_scale,
+                                                            const int x,
+                                                            lighttable_t *const fallback)
 {
-    const mobj_t *const thing = vis->thing;
-
     if (thing == NULL || fallback == NULL || fixedcolormap || (thing->frame & FF_FULLBRIGHT))
         return fallback;
 
-    const fixed_t xscale = vis->scale >> detailshift;
+    const fixed_t xscale = vis_scale >> detailshift;
 
     if (xscale <= 0)
         return fallback;
@@ -799,6 +874,13 @@ inline static lighttable_t *const R_SpriteColumnColormap(const vissprite_t *cons
                           : (lighttable_t *)base;
 }
 
+inline static lighttable_t *const R_SpriteColumnColormap(const vissprite_t *const vis,
+                                                         const int x,
+                                                         lighttable_t *const fallback)
+{
+    return R_SpriteColumnColormapFor(vis->thing, vis->scale, x, fallback);
+}
+
 // -----------------------------------------------------------------------------
 // R_DrawVisSprite
 //  mfloorclip and mceilingclip should also be set.
@@ -819,6 +901,10 @@ typedef struct
     fixed_t            abs_xiscale;
     lighttable_t      *base_colormap;
     boolean            allow_light;
+    // [PN] Workers draw a column range without the caller's TLS state.
+    int               *floorclip;
+    int               *ceilingclip;
+    void             (*colfunc)(void);
 } rsprite_job_t;
 
 // -----------------------------------------------------------------------------
@@ -833,7 +919,6 @@ void R_ResetSprunState (void)
     sprun_col = NULL;
     sprun_prev_x = -2;
 }
-
 
 static void R_SpriteColumns (void *userdata, const int c0, const int c1)
 {
@@ -862,7 +947,8 @@ static void R_SpriteColumns (void *userdata, const int c0, const int c1)
         const column_t *const column = (const column_t *)((const byte *)ppatch
                                      + LONG(ppatch->columnofs[texturecolumn]));
 
-        R_DrawMaskedColumn(column);
+        R_DrawMaskedColumnClipped(column, job->floorclip[dc_x],
+                                  job->ceilingclip[dc_x], job->colfunc);
         frac += job->xiscale;
     }
 }
@@ -870,9 +956,9 @@ static void R_SpriteColumns (void *userdata, const int c0, const int c1)
 
 static void R_DrawVisSprite (const vissprite_t *const vis)
 {
-    const patch_t *const patch = W_CacheLumpNum(vis->patch + firstspritelump, PU_CACHE);
+    const patch_t *patch;
 #ifdef RANGECHECK
-    const int patch_width = SHORT(patch->width);
+    int patch_width;
 #endif
 
     // [crispy] brightmaps for select sprites
@@ -931,13 +1017,27 @@ static void R_DrawVisSprite (const vissprite_t *const vis)
     const mobj_t *const thing = vis->thing;
     void (*const sprite_colfunc)(void) = colfunc;
 
+    const boolean shadow_pass = vis_sprite_shadows
+        && thing != NULL
+        && (thing->flags & (MF_SHOOTABLE | MF_CORPSE))
+        && vis->scale >= (FRACUNIT / 4)
+        && !(thing->flags & MF_SHADOW)
+        && vis->colormap[0] != NULL;
+
+    if (r_slab_active)
+    {
+        patch = (const patch_t *)slab_sprpatch[vis->patch];
+    }
+    else
+    {
+        patch = W_CacheLumpNum(vis->patch + firstspritelump, PU_CACHE);
+    }
+#ifdef RANGECHECK
+    patch_width = SHORT(patch->width);
+#endif
+
     // [PN] Sprite shadows (adapted from DOOM Retro)
-    if (vis_sprite_shadows
-    && thing != NULL
-    && (thing->flags & (MF_SHOOTABLE | MF_CORPSE))
-    && vis->scale >= (FRACUNIT / 4)
-    && !(thing->flags & MF_SHADOW)
-    && vis->colormap[0] != NULL)
+    if (shadow_pass)
     {
         const fixed_t shadow_scale = FixedMul(vis->scale, SPRITE_SHADOW_Y_SCALE);
 
@@ -1011,7 +1111,8 @@ static void R_DrawVisSprite (const vissprite_t *const vis)
 
     const int sprite_cols = vis->x2 - vis->x1 + 1;
 
-    if (sprite_colfunc == basecolfunc && !detailshift && sprite_cols >= 128)
+    if (sprite_colfunc == basecolfunc && !detailshift && sprite_cols >= 128
+    && !r_slab_active)
     {
         rsprite_job_t job;
         job.vis = vis;
@@ -1022,6 +1123,9 @@ static void R_DrawVisSprite (const vissprite_t *const vis)
         job.abs_xiscale = abs_xiscale;
         job.base_colormap = base_colormap;
         job.allow_light = allow_vis_sprite_light;
+        job.floorclip = mfloorclip;
+        job.ceilingclip = mceilingclip;
+        job.colfunc = sprite_colfunc;
 
         I_ThreadsRunRange(sprite_cols, 32, R_SpriteColumns, &job);
     }
@@ -1210,6 +1314,13 @@ static void R_ProjectSprite (const mobj_t *const thing)
     if (x2 < 0)
         return;
 
+    // [PN] Slab context: keep only the part of the sprite in this column range.
+    const int clipx1 = r_slab_active ? r_slab_start : 0;
+    const int clipx2 = r_slab_active ? r_slab_end - 1 : viewwidth - 1;
+
+    if (x1 > clipx2 || x2 < clipx1)
+        return;
+
     // [JN] killough 4/9/98: clip things which are out of view due to height
     const fixed_t gzt = interpz + spritetopoffset[lump];
     // [PN] Sprite bottom world Z.
@@ -1243,8 +1354,8 @@ static void R_ProjectSprite (const mobj_t *const thing)
     vis->gz = interpz;
     vis->gzt = gzt; // [JN] killough 3/27/98
     vis->texturemid = gzt - viewz;
-    vis->x1 = x1 < 0 ? 0 : x1;
-    vis->x2 = x2 >= viewwidth ? viewwidth - 1 : x2;
+    vis->x1 = x1 < clipx1 ? clipx1 : x1;
+    vis->x2 = x2 > clipx2 ? clipx2 : x2;
 
     if (flip)
     {
@@ -1413,10 +1524,181 @@ static void R_ProjectSprite (const mobj_t *const thing)
 // During BSP traversal, this adds sprites by sector.
 // -----------------------------------------------------------------------------
 
+// [PN] Pin all sprite patches on main so slab workers never call W_CacheLumpNum.
+void R_SlabPinSprites (void)
+{
+    if (slab_sprpatch != NULL && slab_sprpatch_num == numspritelumps)
+    {
+        return;
+    }
+
+    slab_sprpatch = I_Realloc(slab_sprpatch, (size_t)numspritelumps * sizeof(*slab_sprpatch));
+
+    for (int i = 0 ; i < numspritelumps ; i++)
+    {
+        slab_sprpatch[i] = W_CacheLumpNum(firstspritelump + i, PU_STATIC);
+    }
+
+    slab_sprpatch_num = numspritelumps;
+}
+
+// -----------------------------------------------------------------------------
+// Sprite sector index
+//
+// A slab's BSP walk can prune a subtree whose sector is outside the slab, even
+// though a sprite in that sector projects pixels into the slab. Following
+// Woof/RNR's wide-sprite association, every mobj is filed under all sectors
+// its sprite bounding box overlaps (widest patch, or physical radius for narrow
+// sprites). R_AddSprites() walks that index and queues sprites whose own sector
+// has not been visited yet for R_NearbySprites(). This replaces both the old
+// adjacent-sector link scan and the global BSP bbox expansion.
+// -----------------------------------------------------------------------------
+
+#define R_MAX_SECTOR_OVERLAPS 32
+
+static int      *sectmobj_head;
+static int       sectmobj_head_alloc;
+static mobj_t  **sectmobj_thing;
+static int      *sectmobj_next;
+static int       sectmobj_count;
+static int       sectmobj_alloc;
+
+static int       r_wide_secs[R_MAX_SECTOR_OVERLAPS];
+static int       r_wide_secs_count;
+static fixed_t   r_wide_bbox[4];
+
+static int       r_sectmobj_tick = -1;
+static const sector_t *r_sectmobj_sectors;
+static int       r_sectmobj_numsectors, r_sectmobj_numlines;
+
+static void R_WideAddSector (const sector_t *const sec)
+{
+    const int index = (int)(sec - sectors);
+
+    if (index < 0 || index >= numsectors)
+        return;
+
+    for (int i = 0; i < r_wide_secs_count; i++)
+    {
+        if (r_wide_secs[i] == index)
+            return;
+    }
+
+    if (r_wide_secs_count < R_MAX_SECTOR_OVERLAPS)
+        r_wide_secs[r_wide_secs_count++] = index;
+}
+
+static boolean R_WidePITOverlap (line_t *const ld)
+{
+    if (r_wide_bbox[BOXRIGHT] <= ld->bbox[BOXLEFT]
+    ||  r_wide_bbox[BOXLEFT] >= ld->bbox[BOXRIGHT]
+    ||  r_wide_bbox[BOXTOP] <= ld->bbox[BOXBOTTOM]
+    ||  r_wide_bbox[BOXBOTTOM] >= ld->bbox[BOXTOP])
+    {
+        return true;
+    }
+
+    if (ld->frontsector)
+        R_WideAddSector(ld->frontsector);
+    if (ld->backsector && ld->backsector != ld->frontsector)
+        R_WideAddSector(ld->backsector);
+
+    return true;
+}
+
+static void R_SortMobj (mobj_t *const mobj)
+{
+    if (mobj->subsector == NULL || mobj->subsector->sector == NULL)
+        return;
+    if ((unsigned int)mobj->sprite >= (unsigned int)numsprites)
+        return;
+    if (mobj->flags & MF_NOSECTOR)
+        return;
+
+    // [PN] File every mobj under all sectors its bounding box overlaps:
+    // wide sprites use their widest patch, the rest their physical radius.
+    const fixed_t maxradius = sprites[mobj->sprite].maxradius;
+    const fixed_t radius = MAX(mobj->radius, maxradius);
+
+    r_wide_secs_count = 0;
+    R_WideAddSector(mobj->subsector->sector);
+
+    r_wide_bbox[BOXTOP] = mobj->y + radius;
+    r_wide_bbox[BOXBOTTOM] = mobj->y - radius;
+    r_wide_bbox[BOXRIGHT] = mobj->x + radius;
+    r_wide_bbox[BOXLEFT] = mobj->x - radius;
+
+    validcount++; // P_BlockLinesIterator dedups lines by validcount
+
+    const int xl = (r_wide_bbox[BOXLEFT] - bmaporgx) >> MAPBLOCKSHIFT;
+    const int xh = (r_wide_bbox[BOXRIGHT] - bmaporgx) >> MAPBLOCKSHIFT;
+    const int yl = (r_wide_bbox[BOXBOTTOM] - bmaporgy) >> MAPBLOCKSHIFT;
+    const int yh = (r_wide_bbox[BOXTOP] - bmaporgy) >> MAPBLOCKSHIFT;
+
+    for (int bx = xl; bx <= xh; bx++)
+    {
+        for (int by = yl; by <= yh; by++)
+        {
+            P_BlockLinesIterator(bx, by, R_WidePITOverlap);
+        }
+    }
+
+    for (int i = 0; i < r_wide_secs_count; i++)
+    {
+        if (sectmobj_count >= sectmobj_alloc)
+        {
+            sectmobj_alloc = sectmobj_alloc ? sectmobj_alloc * 2 : 1024;
+            sectmobj_thing = I_Realloc(sectmobj_thing,
+                                       (size_t)sectmobj_alloc * sizeof(*sectmobj_thing));
+            sectmobj_next = I_Realloc(sectmobj_next,
+                                      (size_t)sectmobj_alloc * sizeof(*sectmobj_next));
+        }
+
+        const int sec = r_wide_secs[i];
+        sectmobj_thing[sectmobj_count] = mobj;
+        sectmobj_next[sectmobj_count] = sectmobj_head[sec];
+        sectmobj_head[sec] = sectmobj_count++;
+    }
+}
+
+// [PN] Rebuild the per-tic sector -> mobj index on main before slabs start.
+void R_EnsureSectMobjs (void)
+{
+    if (r_sectmobj_tick == gametic
+    &&  r_sectmobj_sectors == sectors
+    &&  r_sectmobj_numsectors == numsectors
+    &&  r_sectmobj_numlines == numlines
+    &&  sectmobj_head != NULL)
+    {
+        return;
+    }
+
+    r_sectmobj_tick = gametic;
+    r_sectmobj_sectors = sectors;
+    r_sectmobj_numsectors = numsectors;
+    r_sectmobj_numlines = numlines;
+
+    if (sectmobj_head_alloc < numsectors)
+    {
+        sectmobj_head = I_Realloc(sectmobj_head,
+                                  (size_t)numsectors * sizeof(*sectmobj_head));
+        sectmobj_head_alloc = numsectors;
+    }
+
+    if (sectmobj_head != NULL)
+        memset(sectmobj_head, -1, (size_t)numsectors * sizeof(*sectmobj_head));
+
+    sectmobj_count = 0;
+
+    for (thinker_t *th = thinkercap.next; th != &thinkercap; th = th->next)
+    {
+        if (th->function.acp1 == (actionf_p1)P_MobjThinker)
+            R_SortMobj((mobj_t *)th);
+    }
+}
+
 void R_AddSprites (const sector_t *const sec)
 {
-    const fixed_t nearby_margin = 32 * FRACUNIT;
-
     R_SetSpriteLightsForSector(sec);
 
     // Handle all things in sector.
@@ -1425,75 +1707,28 @@ void R_AddSprites (const sector_t *const sec)
         R_ProjectSprite (thing);
     }
 
-    R_NearbyEnsureAdjMarkTable();
-    R_NearbyBeginAdjPass();
+    const int sec_index = (int)(sec - sectors);
 
-    // [PN] Collect candidate sprites from adjacent sectors, but only those
-    // close to the shared boundary line (approximation of Woof's touching list).
-    for (int i = 0; i < sec->linecount; ++i)
+    // Sprites filed under this sector by the per-tic index: queue them unless
+    // their own sector has already been visited and projected them.
+    if ((unsigned int)sec_index < (unsigned int)sectmobj_head_alloc
+    &&  sectmobj_head != NULL)
     {
-        const line_t *line = sec->lines[i];
-        fixed_t minx, maxx, miny, maxy;
-        int adj_index;
-
-        if (!(line->flags & ML_TWOSIDED)
-        ||  line->frontsector == NULL
-        ||  line->backsector == NULL)
+        for (int link = sectmobj_head[sec_index]; link != -1; link = sectmobj_next[link])
         {
-            continue;
-        }
+            mobj_t *const thing = sectmobj_thing[link];
 
-        const sector_t *adj = (line->frontsector == sec) ? line->backsector : line->frontsector;
-
-        if (adj == sec || adj->validcount == validcount)
-        {
-            continue;
-        }
-
-        adj_index = (int) (adj - sectors);
-
-        if ((unsigned int) adj_index >= (unsigned int) numsectors)
-        {
-            continue;
-        }
-
-        if (nearby_adj_marks[adj_index] == nearby_adj_mark_id)
-        {
-            continue;
-        }
-
-        nearby_adj_marks[adj_index] = nearby_adj_mark_id;
-
-        minx = line->v1->x < line->v2->x ? line->v1->x : line->v2->x;
-        maxx = line->v1->x > line->v2->x ? line->v1->x : line->v2->x;
-        miny = line->v1->y < line->v2->y ? line->v1->y : line->v2->y;
-        maxy = line->v1->y > line->v2->y ? line->v1->y : line->v2->y;
-
-        minx -= nearby_margin;
-        maxx += nearby_margin;
-        miny -= nearby_margin;
-        maxy += nearby_margin;
-
-        for (mobj_t *thing = adj->thinglist; thing; thing = thing->snext)
-        {
-            const fixed_t x1 = thing->x - thing->radius;
-            const fixed_t x2 = thing->x + thing->radius;
-            const fixed_t y1 = thing->y - thing->radius;
-            const fixed_t y2 = thing->y + thing->radius;
-
-            if (x2 < minx || x1 > maxx || y2 < miny || y1 > maxy)
-            {
+            if (thing->subsector == NULL || thing->subsector->sector == NULL)
                 continue;
-            }
-
-            R_NearbyPushSprite(thing);
+            if (!R_SectorVisited(thing->subsector->sector))
+                R_NearbyPushSprite(thing);
         }
     }
 }
 
 // -----------------------------------------------------------------------------
 // R_NearbySprites
-// [PN] Projects queued nearby sprites from adjacent sectors after BSP traversal.
+// [PN] Projects sprites queued by the sector index after BSP traversal.
 // -----------------------------------------------------------------------------
 void R_NearbySprites (void)
 {
@@ -1509,7 +1744,7 @@ void R_NearbySprites (void)
         sector_t *sec = thing->subsector->sector;
 
         // Sprite was already projected from its own traversed sector.
-        if (sec->validcount == validcount)
+        if (R_SectorVisited(sec))
         {
             continue;
         }
@@ -1674,7 +1909,7 @@ static void R_DrawPSprite (const pspdef_t *const psp)
 // R_DrawPlayerSprites
 // -----------------------------------------------------------------------------
 
-static void R_DrawPlayerSprites (void)
+void R_DrawPlayerSprites (void)
 {
     // RestlessRodent -- Do not draw player gun sprite if spectating
     // [PN] Skip weapon sprites for clean screenshot capture.
@@ -1698,7 +1933,9 @@ static void R_DrawPlayerSprites (void)
     for (i = 0, psp = viewplayer->psprites; i < NUMPSPRITES; i++, psp++)
     {
         if (psp->state)
+        {
             R_DrawPSprite(psp);
+        }
     }
 }
 
@@ -1806,8 +2043,30 @@ static void R_DrawSprite (const vissprite_t *const spr)
     // instead of scanning all drawsegs (Andrey Budko's xrange optimization).
     if (drawsegs_xrange_size)
     {
-        const drawseg_xrange_item_t *last = &drawsegs_xrange[drawsegs_xrange_count - 1];
-        const drawseg_xrange_item_t *curr = &drawsegs_xrange[-1];
+        const drawseg_xrange_item_t *range = drawsegs_xrange;
+        int range_count = drawsegs_xrange_count;
+
+        // [PN] Use the shortest ordered list covering the sprite: its own band,
+        // a two-band window when it crosses one boundary, else the old range.
+        if (drawsegs_numbuckets > 0 && spr->x1 >= 0)
+        {
+            const int b1 = spr->x1 / DS_BUCKET_WIDTH;
+            const int b2 = spr->x2 / DS_BUCKET_WIDTH;
+
+            if (b1 == b2 && b1 < drawsegs_numbuckets && drawsegs_buckets[b1].count > 0)
+            {
+                range = drawsegs_buckets[b1].items;
+                range_count = drawsegs_buckets[b1].count;
+            }
+            else if (b2 == b1 + 1 && b2 < drawsegs_numbuckets && drawsegs_windows[b1].count > 0)
+            {
+                range = drawsegs_windows[b1].items;
+                range_count = drawsegs_windows[b1].count;
+            }
+        }
+
+        const drawseg_xrange_item_t *last = &range[range_count - 1];
+        const drawseg_xrange_item_t *curr = &range[-1];
 
         // Scan obscuring segs, nearest first (order R_DrawMasked filled them).
         // The first drawseg that has a greater scale is the clip seg.
@@ -1829,15 +2088,18 @@ static void R_DrawSprite (const vissprite_t *const spr)
             fixed_t lowscale;
             fixed_t scale;
 
-            if (ds->scale1 > ds->scale2)
+            // [Alaux] To prevent flickering sprites when using multithreading,
+            // here we use the scales at the edges of the wall itself
+            // (and not of the drawn slice)
+            if (ds->clipscale1 > ds->clipscale2)
             {
-                lowscale = ds->scale2;
-                scale = ds->scale1;
+                lowscale = ds->clipscale2;
+                scale = ds->clipscale1;
             }
             else
             {
-                lowscale = ds->scale1;
-                scale = ds->scale2;
+                lowscale = ds->clipscale1;
+                scale = ds->clipscale2;
             }
 
             if (scale < spr->scale || (lowscale < spr->scale
@@ -1910,7 +2172,7 @@ static void R_DrawSprite (const vissprite_t *const spr)
 // R_DrawMasked
 // -------------------------------------------------------------------------
 
-void R_DrawMasked (void)
+static void R_MaskedBuildVisOrder (void)
 {
     int        i;
     drawseg_t *ds;
@@ -1923,6 +2185,20 @@ void R_DrawMasked (void)
     for (i = 0 ; i < DS_RANGES_COUNT ; i++)
     {
         drawsegs_xranges[i].count = 0;
+    }
+
+    // [PN] Band lists pay off only in scenes with many sprites and hundreds of
+    // drawsegs; small scenes keep the original side ranges untouched.
+    drawsegs_numbuckets = (num_vissprite >= 64 && maxdrawsegs >= 512 && viewwidth > 0)
+        ? (viewwidth + DS_BUCKET_WIDTH - 1) / DS_BUCKET_WIDTH : 0;
+
+    if (drawsegs_numbuckets > DS_BUCKETS_MAX)
+        drawsegs_numbuckets = DS_BUCKETS_MAX;
+
+    for (i = 0; i < drawsegs_numbuckets; i++)
+    {
+        drawsegs_buckets[i].count = 0;
+        drawsegs_windows[i].count = 0;
     }
 
     if (num_vissprite > 0)
@@ -1962,13 +2238,41 @@ void R_DrawMasked (void)
                 }
 
                 drawsegs_xranges[0].count++;
+
+                if (drawsegs_numbuckets > 0)
+                {
+                    int b1 = ds->x1 / DS_BUCKET_WIDTH;
+                    int b2 = ds->x2 / DS_BUCKET_WIDTH;
+
+                    if (b1 < 0)
+                        b1 = 0;
+                    if (b2 >= drawsegs_numbuckets)
+                        b2 = drawsegs_numbuckets - 1;
+
+                    const drawseg_xrange_item_t *const item =
+                        &drawsegs_xranges[0].items[drawsegs_xranges[0].count - 1];
+                    const int w1 = (b1 > 0) ? (b1 - 1) : 0;
+
+                    for (int b = b1; b <= b2; ++b)
+                        R_DrawsegListAdd(&drawsegs_buckets[b], item);
+
+                    for (int w = w1; w <= b2; ++w)
+                        R_DrawsegListAdd(&drawsegs_windows[w], item);
+                }
             }
         }
     }
 
+    if (!r_slab_active)
+        IDRender.numsprites = num_vissprite;
+}
+
+static void R_MaskedRecordSprites (void)
+{
+    int i;
+
     // draw all vissprites back to front
 
-    IDRender.numsprites = num_vissprite;
     for (i = num_vissprite ; --i>=0 ; )
     {
         const vissprite_t *const spr = vissprite_ptrs[i];
@@ -1991,6 +2295,11 @@ void R_DrawMasked (void)
 
         R_DrawSprite(vissprite_ptrs[i]);    // [JN] killough
     }
+}
+
+static void R_MaskedRecordRemainingMasks (void)
+{
+    drawseg_t *ds;
 
     // render any remaining masked mid textures
 
@@ -2000,20 +2309,13 @@ void R_DrawMasked (void)
     for (ds = ds_p ; ds-- > drawsegs ; )
         if (ds->maskedtexturecol)
             R_RenderMaskedSegRange (ds, ds->x1, ds->x2);
+}
 
-    // [JN] Post-processing effect: Supersampled Smoothing.
-    // Call before PSPrites (player weapons) drawing.
-    if (post_supersample)
-    {
-        const boolean st_background_on = 
-            dp_screen_size <= 10 || (automapactive && !automap_overlay);
-        V_PProc_SupersampledSmoothing(st_background_on, 32 * vid_resolution);
-    }
-
-    // draw the psprites on top of everything
-    //  but does not draw on side views
-    if (!viewangleoffset)
-    {
-        R_DrawPlayerSprites ();
-    }
+void R_DrawMasked (void)
+{
+    // [PN] Slab context: draw sprites and masked textures inline; psprites are
+    // drawn once by main after all slabs.
+    R_MaskedBuildVisOrder();
+    R_MaskedRecordSprites();
+    R_MaskedRecordRemainingMasks();
 }

@@ -2334,9 +2334,9 @@ static void AM_drawFline_Thick (fline_t *fl, byte BaseColor)
 
         for (int y = row0; y <= row1; y++, pix++)
         {
-            const double top = ((double) y + 0.5 < hi) ? ((double) y + 0.5) : hi;
-            const double bot = ((double) y - 0.5 > lo) ? ((double) y - 0.5) : lo;
-            const double cov = top - bot;
+            const double cov_top = ((double) y + 0.5 < hi) ? ((double) y + 0.5) : hi;
+            const double cov_bot = ((double) y - 0.5 > lo) ? ((double) y - 0.5) : lo;
+            const double cov = cov_top - cov_bot;
 
             if (cov <= 0.0)
                 continue;

@@ -16,7 +16,6 @@
 // GNU General Public License for more details.
 //
 
-
 #include <stdlib.h>
 #include "doomdef.h"
 #include "deh_str.h"
@@ -27,8 +26,6 @@
 #include "v_trans.h" // [crispy] blending functions
 
 #include "id_vars.h"
-#include "i_threads.h"
-
 
 //
 // All drawing to the view buffer is accomplished in this file.  The other refresh
@@ -649,6 +646,13 @@ void R_InitBuffer(int width, int height)
     }
 }
 
+// [PN] Refresh cached row pointers after the async upload swapped I_VideoBuffer.
+void R_UpdateViewBuffer (void)
+{
+    for (int i = 0; i < viewheight; i++)
+        ylookup[i] = I_VideoBuffer + (i + viewwindowy);
+}
+
 // -----------------------------------------------------------------------------
 // [JN] Replaced Heretic's original R_DrawViewBorder and R_DrawTopBorder
 // functions with Doom's implementation to improve performance and avoid
@@ -711,7 +715,6 @@ void R_FillBackScreen (void)
     V_RestoreBuffer();
 }
 
-
 // -----------------------------------------------------------------------------
 // Copy a screen buffer rectangle.
 // [PN] Transposed layout: erase runs along y (contiguous) per column.
@@ -771,102 +774,12 @@ void R_DrawViewBorder (void)
 }
 
 // -----------------------------------------------------------------------------
-// Threaded rasterization
-// [PN] The wall, sky and plane passes call these instead of the column and span
-// drawers. Everything the drawers need is captured here, the actual pixels
-// are filled by R_DrawQueued(), in parallel when Render Threads is set.
+// Wall column emission
+// [PN] The wall loop calls this for every column. Slab contexts draw the
+// column immediately.
 // -----------------------------------------------------------------------------
 
 void R_QueueColumn (void)
 {
-    i_drawcmd_t cmd;
-
-    cmd.func = colfunc;
-    cmd.kind = I_DRAW_COLUMN;
-    cmd.x1 = dc_x;
-    cmd.x2 = dc_yh;
-    cmd.y = dc_yl;
-    cmd.source = dc_source;
-    cmd.colormap0 = dc_colormap[0];
-    cmd.colormap1 = dc_colormap[1];
-    cmd.brightmap = dc_brightmap;
-    cmd.translation = dc_translation;
-    cmd.iscale = dc_iscale;
-    cmd.texturemid = dc_texturemid;
-    cmd.texheight = dc_texheight;
-    cmd.xfrac = cmd.yfrac = cmd.xstep = cmd.ystep = 0;
-
-    I_ThreadsAddColumn(&cmd);
-}
-
-void R_QueueSpan (void)
-{
-    i_drawcmd_t cmd;
-
-    cmd.func = spanfunc;
-    cmd.kind = I_DRAW_SPAN;
-    cmd.x1 = ds_x1;
-    cmd.x2 = ds_x2;
-    cmd.y = ds_y;
-    cmd.source = ds_source;
-    cmd.colormap0 = ds_colormap[0];
-    cmd.colormap1 = ds_colormap[1];
-    cmd.brightmap = ds_brightmap;
-    cmd.translation = NULL;
-    cmd.iscale = cmd.texturemid = 0;
-    cmd.texheight = 0;
-    cmd.xfrac = ds_xfrac;
-    cmd.yfrac = ds_yfrac;
-    cmd.xstep = ds_xstep;
-    cmd.ystep = ds_ystep;
-
-    I_ThreadsAddSpan(&cmd);
-}
-
-// -----------------------------------------------------------------------------
-// R_ApplyQueued
-//  [PN] Runs one recorded command in the current thread.
-// -----------------------------------------------------------------------------
-
-static void R_ApplyQueued (const i_drawcmd_t *const cmd, const int x1, const int x2)
-{
-    if (cmd->kind == I_DRAW_COLUMN)
-    {
-        dc_x = cmd->x1;
-        dc_yl = cmd->y;
-        dc_yh = cmd->x2;
-        dc_source = cmd->source;
-        dc_colormap[0] = (lighttable_t *)cmd->colormap0;
-        dc_colormap[1] = (lighttable_t *)cmd->colormap1;
-        dc_brightmap = cmd->brightmap;
-        dc_translation = cmd->translation;
-        dc_iscale = cmd->iscale;
-        dc_texturemid = cmd->texturemid;
-        dc_texheight = cmd->texheight;
-
-        cmd->func();
-    }
-    else
-    {
-        const int dx = x1 - cmd->x1;
-
-        ds_x1 = x1;
-        ds_x2 = x2;
-        ds_y = cmd->y;
-        ds_source = cmd->source;
-        ds_colormap[0] = (lighttable_t *)cmd->colormap0;
-        ds_colormap[1] = (lighttable_t *)cmd->colormap1;
-        ds_brightmap = cmd->brightmap;
-        ds_xstep = cmd->xstep;
-        ds_ystep = cmd->ystep;
-        ds_xfrac = cmd->xfrac + (fixed_t)((int64_t)dx * cmd->xstep);
-        ds_yfrac = cmd->yfrac + (fixed_t)((int64_t)dx * cmd->ystep);
-
-        cmd->func();
-    }
-}
-
-void R_DrawQueued (void)
-{
-    I_ThreadsReplay(R_ApplyQueued);
+    colfunc();
 }

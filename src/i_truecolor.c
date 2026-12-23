@@ -23,6 +23,7 @@
 #include <string.h> // memcpy
 #include "config.h"
 #include "i_truecolor.h"
+#include "i_threads.h"
 #include "m_fixed.h"
 #include "v_video.h"
 #include "z_zone.h"
@@ -113,94 +114,31 @@ byte *additive_lut_8; // [PN/JN] channaled LUT
 //     of per-pixel math.
 // -----------------------------------------------------------------------------
 
-void I_InitPALTransMaps(void)
+// [PN] PLAYPAL channels and quantized distance tables: filled once on the main
+// thread, then only read by the parallel RGB->PAL search below.
+
+static uint8_t pal_r[256], pal_g[256], pal_b[256]; // from pal_color (gamma-applied)
+static uint8_t diffR[PAL_STEPS][256];
+static uint8_t diffG[PAL_STEPS][256];
+static uint8_t diffB[PAL_STEPS][256];
+static uint8_t step_val[PAL_STEPS];                // quantized 0..255
+static uint8_t dB_min[PAL_STEPS];                  // min |Bq - pal_b[i]| per qb
+
+// [PN] Fill R rows of rgb_to_pal[]; each qr row is independent, own LUT slice.
+
+static void BuildPALTransRange(void *userdata, const int start, const int end)
 {
-    // Static caches
-    static uint8_t pal_r[256], pal_g[256], pal_b[256]; // from pal_color (gamma-applied)
-    static uint8_t diffR[PAL_STEPS][256];
-    static uint8_t diffG[PAL_STEPS][256];
-    static uint8_t diffB[PAL_STEPS][256];
-    static uint8_t step_val[PAL_STEPS];                // quantized 0..255
-    static uint8_t dB_min[PAL_STEPS];                  // min |Bq - pal_b[i]| per qb
+    const int shift1 = PAL_BITS;
+    const int shift2 = 2 * PAL_BITS;
 
-    // Init overlay blending (one-time)
-    static boolean pal_init = false;
-    if (!pal_init)
-    {
-        const byte *src = W_CacheLumpName("PLAYPAL", PU_STATIC);
-
-        playpal_trans = Z_Malloc(256 * 3, PU_STATIC, 0);
-        memcpy(playpal_trans, src, 256 * 3);
-        W_ReleaseLumpName("PLAYPAL");
-        pal_init = true;
-    }
-
-    if (!rgb_to_pal)
-        rgb_to_pal = Z_Malloc(PAL_LUT_SIZE, PU_STATIC, 0);
-
-    // Prepare quantized step values (one-time)
-    static boolean step_vals_init = false;
-    if (!step_vals_init)
-    {
-        for (int q = 0; q < PAL_STEPS; ++q)
-            step_val[q] = (uint8_t)((q * 255) / (PAL_STEPS - 1));
-        step_vals_init = true;
-    }
-
-    // Extract RGB components from gamma-corrected pal_color
-    for (int i = 0; i < 256; ++i)
-    {
-        const pixel_t pc = pal_color[i];
-        pal_r[i] = (uint8_t)((pc >> 16) & 0xFF);
-        pal_g[i] = (uint8_t)((pc >>  8) & 0xFF);
-        pal_b[i] = (uint8_t)( pc        & 0xFF);
-    }
-
-    // Build per-channel |quant - pal| tables (O(PAL_STEPS * 256))
-    // Branchless abs would also work, but with uint8_t the compiler already optimizes it well.
-    for (int qr = 0; qr < PAL_STEPS; ++qr)
-    {
-        const int Rq = step_val[qr];
-        for (int i = 0; i < 256; ++i)
-        {
-            const int d = Rq - pal_r[i];
-            diffR[qr][i] = (uint8_t)(d < 0 ? -d : d);
-        }
-    }
-    for (int qg = 0; qg < PAL_STEPS; ++qg)
-    {
-        const int Gq = step_val[qg];
-        for (int i = 0; i < 256; ++i)
-        {
-            const int d = Gq - pal_g[i];
-            diffG[qg][i] = (uint8_t)(d < 0 ? -d : d);
-        }
-    }
-    for (int qb = 0; qb < PAL_STEPS; ++qb)
-    {
-        const int Bq = step_val[qb];
-        uint8_t minv = 255;
-        for (int i = 0; i < 256; ++i)
-        {
-            const int d = Bq - pal_b[i];
-            const uint8_t v = (uint8_t)(d < 0 ? -d : d);
-            diffB[qb][i] = v;
-            if (v < minv)
-                minv = v;
-        }
-        dB_min[qb] = minv; // Precomputed lower bound for pruning
-    }
+    (void)userdata;
 
     // Temporary buffers reused per (qr,qg)
     uint16_t sumRG[256];        // pre-summed R+G differences per palette index
     uint8_t  order[256];        // palette indices sorted by sumRG ascending
     uint16_t buckets[511];      // histogram 0..510 for bucket-sort
 
-    // Main 3D loop over quantized RGB space
-    const int shift1 = PAL_BITS;
-    const int shift2 = 2 * PAL_BITS;
-
-    for (int qr = 0; qr < PAL_STEPS; ++qr)
+    for (int qr = start; qr < end; ++qr)
     {
         const uint8_t *restrict dR = diffR[qr];
 
@@ -277,6 +215,80 @@ void I_InitPALTransMaps(void)
             }
         }
     }
+}
+
+void I_InitPALTransMaps(void)
+{
+    // Init overlay blending (one-time)
+    static boolean pal_init = false;
+    if (!pal_init)
+    {
+        const byte *src = W_CacheLumpName("PLAYPAL", PU_STATIC);
+
+        playpal_trans = Z_Malloc(256 * 3, PU_STATIC, 0);
+        memcpy(playpal_trans, src, 256 * 3);
+        W_ReleaseLumpName("PLAYPAL");
+        pal_init = true;
+    }
+
+    if (!rgb_to_pal)
+        rgb_to_pal = Z_Malloc(PAL_LUT_SIZE, PU_STATIC, 0);
+
+    // Prepare quantized step values (one-time)
+    static boolean step_vals_init = false;
+    if (!step_vals_init)
+    {
+        for (int q = 0; q < PAL_STEPS; ++q)
+            step_val[q] = (uint8_t)((q * 255) / (PAL_STEPS - 1));
+        step_vals_init = true;
+    }
+
+    // Extract RGB components from gamma-corrected pal_color
+    for (int i = 0; i < 256; ++i)
+    {
+        const pixel_t pc = pal_color[i];
+        pal_r[i] = (uint8_t)((pc >> 16) & 0xFF);
+        pal_g[i] = (uint8_t)((pc >>  8) & 0xFF);
+        pal_b[i] = (uint8_t)( pc        & 0xFF);
+    }
+
+    // Build per-channel |quant - pal| tables (O(PAL_STEPS * 256))
+    // Branchless abs would also work, but with uint8_t the compiler already optimizes it well.
+    for (int qr = 0; qr < PAL_STEPS; ++qr)
+    {
+        const int Rq = step_val[qr];
+        for (int i = 0; i < 256; ++i)
+        {
+            const int d = Rq - pal_r[i];
+            diffR[qr][i] = (uint8_t)(d < 0 ? -d : d);
+        }
+    }
+    for (int qg = 0; qg < PAL_STEPS; ++qg)
+    {
+        const int Gq = step_val[qg];
+        for (int i = 0; i < 256; ++i)
+        {
+            const int d = Gq - pal_g[i];
+            diffG[qg][i] = (uint8_t)(d < 0 ? -d : d);
+        }
+    }
+    for (int qb = 0; qb < PAL_STEPS; ++qb)
+    {
+        const int Bq = step_val[qb];
+        uint8_t minv = 255;
+        for (int i = 0; i < 256; ++i)
+        {
+            const int d = Bq - pal_b[i];
+            const uint8_t v = (uint8_t)(d < 0 ? -d : d);
+            diffB[qb][i] = v;
+            if (v < minv)
+                minv = v;
+        }
+        dB_min[qb] = minv; // Precomputed lower bound for pruning
+    }
+
+    // Main 3D loop over quantized RGB space, split across worker threads.
+    I_ThreadsRunRange(PAL_STEPS, 1, BuildPALTransRange, NULL);
 
     // Init additive blending LUT (one-time)
     static boolean additive_lut_ready = false;

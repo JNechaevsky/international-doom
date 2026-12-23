@@ -21,6 +21,10 @@
 #include <string.h>
 #include <math.h>
 
+#if defined(_M_X64) || defined(_M_IX86)
+#include <emmintrin.h> // [PN] SSE2 shadow darkening
+#endif
+
 #define MINIZ_NO_STDIO
 #define MINIZ_NO_ZLIB_APIS
 #include "miniz.h"
@@ -50,9 +54,18 @@ static unsigned char *stbi_write_png_to_mem(const unsigned char *pixels, int str
 #define RANGECHECK
 
 
+// -----------------------------------------------------------------------------
+// Video state and inline helpers
+// -----------------------------------------------------------------------------
+
 // [JN] Color translation.
 byte *dp_translation = NULL;
 boolean dp_translucent = false;
+
+// [PN] Cached overlay hooks, see v_video.h.
+v_patch_record_t v_patch_record_hook = NULL;
+v_patch_span_t v_patch_span_hook = NULL;
+int v_palette_epoch = 0;
 
 // [crispy] array holding palette colors for true color mode
 pixel_t *pal_color;
@@ -65,6 +78,158 @@ static fixed_t dx, dxi, dy, dyi;
 
 // [PN] Clean screenshot schedule flag.
 boolean cleanshot_pending  = false;
+
+// [PN] Store n identical pixels (2..8) with wide stores where possible.
+static inline void V_FillPixelRun(pixel_t *dst, const pixel_t px, const int n)
+{
+    const uint64_t pair = (uint64_t) px | ((uint64_t) px << 32);
+
+    switch (n)
+    {
+        case 2:
+            memcpy(dst, &pair, 8);
+            break;
+        case 3:
+            memcpy(dst, &pair, 8);
+            dst[2] = px;
+            break;
+        case 4:
+            memcpy(dst, &pair, 8);
+            memcpy(dst + 2, &pair, 8);
+            break;
+        case 5:
+            memcpy(dst, &pair, 8);
+            memcpy(dst + 2, &pair, 8);
+            dst[4] = px;
+            break;
+        case 6:
+            memcpy(dst, &pair, 8);
+            memcpy(dst + 2, &pair, 8);
+            memcpy(dst + 4, &pair, 8);
+            break;
+        case 7:
+            memcpy(dst, &pair, 8);
+            memcpy(dst + 2, &pair, 8);
+            memcpy(dst + 4, &pair, 8);
+            dst[6] = px;
+            break;
+        case 8:
+            memcpy(dst, &pair, 8);
+            memcpy(dst + 2, &pair, 8);
+            memcpy(dst + 4, &pair, 8);
+            memcpy(dst + 6, &pair, 8);
+            break;
+        default:
+            for (int i = 0; i < n; ++i)
+                dst[i] = px;
+            break;
+    }
+}
+
+// [PN] Integer-scale glyph run: one palette lookup per vres screen pixels.
+static inline void V_DrawGlyphRun(pixel_t *dst, const byte *src, const byte *xlat,
+                                 const pixel_t *pal, int count, const int vres)
+{
+    while (count > 0)
+    {
+        const byte s = xlat ? xlat[*src] : *src;
+        const int run = (count < vres) ? count : vres;
+
+        V_FillPixelRun(dst, pal[s], run);
+        dst += run;
+        count -= run;
+        src++;
+    }
+}
+
+// -----------------------------------------------------------------------------
+// V_BlendDarkRun
+//  [PN] Darkens a run of screen pixels by a constant alpha.
+// -----------------------------------------------------------------------------
+
+static void V_BlendDarkRun(pixel_t *p, int n, const int sa, const boolean use_tc)
+{
+    if (use_tc)
+    {
+#if defined(_M_X64) || defined(_M_IX86)
+        // [PN] 4 pixels at a time: per-byte (bg * sa) >> 8 on the even (B, R)
+        // and odd (G) byte lanes; alpha stays opaque.
+        const __m128i amount = _mm_set1_epi16((short)sa);
+        const __m128i even_mask = _mm_set1_epi32((int)0x00FF00FFu);
+        const __m128i odd_mask = _mm_set1_epi32((int)0x0000FF00u);
+        const __m128i alpha = _mm_set1_epi32((int)0xFF000000u);
+
+        while (n >= 4)
+        {
+            const __m128i bg = _mm_loadu_si128((const __m128i *)p);
+            __m128i even = _mm_and_si128(bg, even_mask);
+            __m128i green = _mm_srli_epi16(_mm_and_si128(bg, odd_mask), 8);
+
+            even = _mm_and_si128(_mm_srli_epi16(_mm_mullo_epi16(even, amount), 8),
+                                 even_mask);
+            green = _mm_and_si128(_mm_mullo_epi16(green, amount), odd_mask);
+
+            _mm_storeu_si128((__m128i *)p,
+                             _mm_or_si128(alpha, _mm_or_si128(even, green)));
+            p += 4;
+            n -= 4;
+        }
+#endif
+        while (n--)
+        {
+            *p = I_BlendDark_32(*p, sa);
+            p++;
+        }
+    }
+    else
+    {
+        while (n--)
+        {
+            *p = I_BlendDark_8(*p, sa);
+            p++;
+        }
+    }
+}
+
+
+// -----------------------------------------------------------------------------
+// Buffer and scaling state
+// -----------------------------------------------------------------------------
+
+//
+// V_Init
+//
+
+void V_Init(void)
+{
+    // [crispy] initialize resolution-agnostic patch drawing
+    if (NONWIDEWIDTH && SCREENHEIGHT)
+    {
+        dx = (NONWIDEWIDTH << FRACBITS) / ORIGWIDTH;
+        dxi = (ORIGWIDTH << FRACBITS) / NONWIDEWIDTH + 1;  // [JN] +1 for multiple resolutions
+        dy = (SCREENHEIGHT << FRACBITS) / ORIGHEIGHT;
+        dyi = (ORIGHEIGHT << FRACBITS) / SCREENHEIGHT + 1; // [JN] +1 for multiple resolutions
+    }
+}
+
+// Set the buffer that the code draws to.
+
+void V_UseBuffer(pixel_t *buffer)
+{
+    dest_screen = buffer;
+}
+
+// Restore screen buffer to the i_video screen buffer.
+
+void V_RestoreBuffer(void)
+{
+    dest_screen = I_VideoBuffer;
+}
+
+
+// -----------------------------------------------------------------------------
+// Copy, fill and line primitives
+// -----------------------------------------------------------------------------
 
 // -----------------------------------------------------------------------------
 // V_CopyRect
@@ -94,8 +259,14 @@ void V_CopyRect(int srcx, int srcy, pixel_t *source,
 #endif
 
     // Prevent framebuffer overflow (crispy semantics)
-    if (destx + width  > sw) width  = sw - destx;
-    if (desty + height > sh) height = sh - desty;
+    if (destx + width > sw)
+    {
+        width = sw - destx;
+    }
+    if (desty + height > sh)
+    {
+        height = sh - desty;
+    }
 
     if (width <= 0 || height <= 0)
         return;
@@ -120,9 +291,113 @@ void V_CopyRect(int srcx, int srcy, pixel_t *source,
         if (y_overlap)
             memmove(dest, src, col_bytes);
         else
-            memcpy (dest, src, col_bytes);
+            memcpy(dest, src, col_bytes);
     }
 }
+
+// -----------------------------------------------------------------------------
+// V_DrawFilledBox
+// -----------------------------------------------------------------------------
+
+void V_DrawFilledBox(int x, int y, int w, int h, int c)
+{
+    // ---- Hot globals cached locally ----
+    const int      sw = SCREENWIDTH;
+    const int      sh = SCREENHEIGHT;
+    pixel_t *restrict screen = I_VideoBuffer;
+
+#ifdef RANGECHECK
+    if (x < 0 || x + w > sw || y < 0 || y + h > sh)
+    {
+        I_Error("Bad V_DrawFilledBox");
+    }
+#endif
+
+    if (w <= 0 || h <= 0)
+        return;
+
+    pixel_t *restrict col0 = screen + x * sh + y;
+    const pixel_t color = (pixel_t)c;
+
+    // Fill the first column (unrolled)
+    {
+        pixel_t *d = col0;
+        int n = h;
+
+        while (n >= 8)
+        {
+            d[0] = color;
+            d[1] = color;
+            d[2] = color;
+            d[3] = color;
+            d[4] = color;
+            d[5] = color;
+            d[6] = color;
+            d[7] = color;
+            d += 8;
+            n -= 8;
+        }
+        for (; n > 0; n--) // Tail loop, safe & warning-free
+        {
+            *d++ = color;
+        }
+    }
+
+    if (w == 1)
+        return;
+
+    // Copy the filled column to the remaining columns using memcpy
+    {
+        const size_t col_bytes = (size_t)h * sizeof(*col0);
+        pixel_t *restrict dst = col0 + sh;
+
+        for (int x1 = 1; x1 < w; ++x1)
+        {
+            memcpy(dst, col0, col_bytes);
+            dst += sh;
+        }
+    }
+}
+
+void V_DrawHorizLine(int x, int y, int w, int c)
+{
+    // [crispy] prevent framebuffer overflows
+    if (x + w > (unsigned)SCREENWIDTH)
+    {
+        w = SCREENWIDTH - x;
+    }
+
+    pixel_t *buf = I_VideoBuffer + x * SCREENHEIGHT + y;
+
+    for (int x1 = 0; x1 < w; ++x1)
+    {
+        *buf = c;
+        buf += SCREENHEIGHT;
+    }
+}
+
+void V_DrawVertLine(int x, int y, int h, int c)
+{
+    pixel_t *buf = I_VideoBuffer + x * SCREENHEIGHT + y;
+
+    for (int y1 = 0; y1 < h; ++y1)
+    {
+        *buf++ = c;
+    }
+}
+
+void V_DrawBox(int x, int y, int w, int h, int c)
+{
+    V_DrawHorizLine(x, y, w, c);
+    V_DrawHorizLine(x, y + h - 1, w, c);
+    V_DrawVertLine(x, y, h, c);
+    V_DrawVertLine(x + w - 1, y, h, c);
+}
+
+
+// -----------------------------------------------------------------------------
+// Patch drawing
+// -----------------------------------------------------------------------------
 
 // -----------------------------------------------------------------------------
 // V_DrawPatch
@@ -154,7 +429,7 @@ typedef struct
 //  [PN] Draws columns [i0, i1) of a scaled patch; safe to call from threads.
 // -----------------------------------------------------------------------------
 
-static void V_DrawPatchRange (void *userdata, const int i0, const int i1)
+static void V_DrawPatchRange(void *userdata, const int i0, const int i1)
 {
     const vpatch_job_t *job = (const vpatch_job_t *)userdata;
     const int sh = job->sh;
@@ -229,6 +504,10 @@ static void V_DrawPatchRange (void *userdata, const int i0, const int i1)
                 // top is effectively 0 now
             }
 
+            // [PN] Cached overlay span; skip translucent draws (they depend on the target).
+            if (v_patch_span_hook != NULL && !use_trans)
+                v_patch_span_hook(dest, count);
+
             // Hot loop: four specialized paths (opaque/translated/translucent).
             if (!use_trans)            // Opaque
             {
@@ -291,6 +570,13 @@ void V_DrawPatch(int x, int y, patch_t *patch)
 {
     vpatch_job_t job;
 
+    // [PN] Cached overlay: record the call list instead of rasterizing now.
+    if (v_patch_record_hook != NULL)
+    {
+        v_patch_record_hook(x, y, patch);
+        return;
+    }
+
     job.sw = SCREENWIDTH;
     job.sh = SCREENHEIGHT;
     job.pal = pal_color;
@@ -328,30 +614,178 @@ void V_DrawPatch(int x, int y, patch_t *patch)
     if (total < 0)
         total = 0;
 
-    if (total > V_PATCH_PARALLEL_MIN)
+    // [PN] Span collection for a cached overlay is single-threaded.
+    if (total > V_PATCH_PARALLEL_MIN && v_patch_span_hook == NULL)
         I_ThreadsRunRange(total, V_PATCH_CHUNK, V_DrawPatchRange, &job);
     else
         V_DrawPatchRange(&job, 0, total);
 }
 
-
 // -----------------------------------------------------------------------------
-// V_BlendDarkRun
-//  [PN] Darkens a run of screen pixels by a constant alpha.
+// V_DrawPatchFlipped
+//  Masks a column based masked pic to the screen.
+//  Flips horizontally, e.g. to mirror face.
 // -----------------------------------------------------------------------------
 
-static void V_BlendDarkRun (pixel_t *p, int n, const int sa, const boolean use_tc)
+void V_DrawPatchFlipped(int x, int y, patch_t *patch)
 {
-    if (use_tc)
+    int count;
+    int col;
+    column_t *column;
+    pixel_t *desttop;
+    pixel_t *dest;
+    byte *source;
+    int w;
+
+    // ---- Hot globals cached locally (helps register allocation) ----
+    const int      sw       = SCREENWIDTH;
+    const int      sh       = SCREENHEIGHT;
+    const int      ws_delta = WIDESCREENDELTA;
+    pixel_t *restrict dst_screen = dest_screen;
+    const pixel_t *restrict pal  = pal_color;
+
+    const fixed_t ldx  = dx;
+    const fixed_t ldy  = dy;
+    const fixed_t ldxi = dxi;
+    const fixed_t ldyi = dyi;
+
+    // Position patch (Crispy-style offsets + widescreen).
+    y -= SHORT(patch->topoffset);
+    x -= SHORT(patch->leftoffset);
+    x += ws_delta; // horizontal widescreen offset
+
+    // Left clipping in fixed-point column space.
+    col = 0;
+    if (x < 0)
     {
-        while (n--) { *p = I_BlendDark_32(*p, sa); p++; }
+        col += ldxi * ((-x * ldx) >> FRACBITS);
+        x = 0;
     }
-    else
+
+    // Compute top pointer of the first column on the destination buffer.
+    desttop = dst_screen
+            + ((x * ldx) >> FRACBITS) * sh
+            + ((y * ldy) >> FRACBITS);
+
+    w = SHORT(patch->width);
+
+    // Convert x to screen-space pixels once; inner loop just ++x.
+    x = (x * ldx) >> FRACBITS;
+
+    // Iterate columns in fixed-point (scaled drawing), mirrored horizontally.
+    for (; col < (w << FRACBITS); x++, col += ldxi, desttop += sh)
     {
-        while (n--) { *p = I_BlendDark_8 (*p, sa); p++; }
+        int topdelta = -1;
+
+        // Right clipping: nothing more to draw on this scanline.
+        if (x >= sw)
+            break;
+
+        // Column pointer from patch data, mirrored: w-1-(col>>FRACBITS)
+        column = (column_t *)((byte *)patch + LONG(patch->columnofs[w - 1 - (col >> FRACBITS)]));
+
+        // Step through the posts in a column.
+        while (column->topdelta != 0xff)
+        {
+            int top;
+            int srccol = 0;
+
+            // DeePsea tall-patch support (accumulating topdelta).
+            if (column->topdelta <= topdelta)
+                topdelta += column->topdelta;
+            else
+                topdelta = column->topdelta;
+
+            // Compute starting y and pointers for this post.
+            top    = ((y + topdelta) * ldy) >> FRACBITS;
+            source = (byte *)column + 3;
+            dest   = desttop + ((topdelta * ldy) >> FRACBITS);
+            count  = (column->length * ldy) >> FRACBITS;
+
+            // Bottom clip against screen height.
+            if (top + count > sh)
+                count = sh - top;
+
+            // If entirely below the screen, stop scanning this column early.
+            if (count < 1)
+                break;
+
+            // Top clip once (remove per-pixel "if (top++ >= 0)").
+            if (top < 0)
+            {
+                const int skip = -top;
+                if (skip >= count)
+                {
+                    // Whole post is above the screen; advance to next post.
+                    column = (column_t *)((byte *)column + column->length + 4);
+                    continue;
+                }
+                dest   += skip;
+                srccol += ldyi * skip;
+                count  -= skip;
+                // top is effectively 0 now
+            }
+
+            // Hot loop: opaque draw, no translation/translucency by design.
+            {
+                int n = count;
+                while (n--)
+                {
+                    *dest++ = pal[source[srccol >> FRACBITS]];
+                    srccol += ldyi;
+                }
+            }
+
+            // Next post in this column.
+            column = (column_t *)((byte *)column + column->length + 4);
+        }
     }
 }
 
+// -----------------------------------------------------------------------------
+// V_DrawPatchFullScreen
+// -----------------------------------------------------------------------------
+
+void V_DrawPatchFullScreen(patch_t *patch, boolean flipped)
+{
+    const int x = DivRoundClosest((ORIGWIDTH - SHORT(patch->width)), 2);
+    static int black = -1;
+
+    patch->leftoffset = 0;
+    patch->topoffset = 0;
+
+    if (black == -1)
+    {
+        black = I_MapRGB(0x00, 0x00, 0x00);
+    }
+
+    // [crispy] fill pillarboxes in widescreen mode
+    if (SCREENWIDTH != NONWIDEWIDTH)
+    {
+        // [PN] Only the areas the patch does not cover: filling the whole
+        // screen first costs a full-screen memset on every title screen frame.
+        const int left = ((x + WIDESCREENDELTA) * dx) >> FRACBITS;
+        const int right = ((x + WIDESCREENDELTA + SHORT(patch->width)) * dx) >> FRACBITS;
+
+        if (left > 0)
+        {
+            V_DrawFilledBox(0, 0, left, SCREENHEIGHT, black);
+        }
+        if (right < SCREENWIDTH)
+        {
+            V_DrawFilledBox(right, 0, SCREENWIDTH - right, SCREENHEIGHT, black);
+        }
+    }
+
+    if (flipped)
+    {
+        V_DrawPatchFlipped(x, 0, patch);
+    }
+    else
+    {
+        V_DrawPatch(x, 0, patch);
+    }
+}
 
 // -----------------------------------------------------------------------------
 // V_DrawShadowedPatch
@@ -381,6 +815,10 @@ void V_DrawShadowedPatch(int x, int y, patch_t *patch)
     const fixed_t ldy  = dy;
     const fixed_t ldxi = dxi;
     const fixed_t ldyi = dyi;
+
+    // [PN] Exact integer scale: screen rows repeat each source row vres times.
+    const boolean int_scale = (ldy == ((fixed_t) vres << FRACBITS))
+                           && (ldyi == (ORIGHEIGHT << FRACBITS) / SCREENHEIGHT + 1);
 
     // Patch flags/pointers (constant for the whole call).
     const boolean use_trans = dp_translucent;
@@ -413,7 +851,7 @@ void V_DrawShadowedPatch(int x, int y, patch_t *patch)
     const int sh_limit_shadow = sh - (2 * vres);
 
     // Iterate columns in fixed-point (scaled drawing).
-    for ( ; col < (w << FRACBITS) ; x++, col += ldxi, desttop += sh, desttop2 += sh)
+    for (; col < (w << FRACBITS); x++, col += ldxi, desttop += sh, desttop2 += sh)
     {
         int topdelta = -1;
 
@@ -484,21 +922,19 @@ void V_DrawShadowedPatch(int x, int y, patch_t *patch)
             // --- Draw shadow first (special routine), no per-pixel top checks ---
             // Source index is not needed for darkening; we blend a constant alpha.
             {
-                int n = count2;
-                if (use_tc)
-                {
-                    while (n--) { *dest2 = I_BlendDark_32(*dest2, shadow_alpha); dest2++; }
-                }
-                else
-                {
-                    while (n--) { *dest2 = I_BlendDark_8 (*dest2, shadow_alpha); dest2++; }
-                }
+                V_BlendDarkRun(dest2, count2, shadow_alpha, use_tc);
+                dest2 += count2;
             }
 
             // --- Draw the actual patch (four specialized fast paths) ---
             if (!use_trans)            // Opaque
             {
-                if (!xlat)             // Opaque, no translation
+                if (int_scale && srccol == 0)
+                {
+                    V_DrawGlyphRun(dest, source, xlat, pal, count, vres);
+                    dest += count;
+                }
+                else if (!xlat)        // Opaque, no translation
                 {
                     int n = count;
                     while (n--)
@@ -596,12 +1032,17 @@ void V_DrawShadowedPatchOptional(int x, int y, int shadow_type, patch_t *patch)
     const fixed_t ldxi = dxi;
     const fixed_t ldyi = dyi;
 
+    // [PN] Exact integer scale: screen rows repeat each source row vres times.
+    const boolean int_scale = (ldy == ((fixed_t) vres << FRACBITS))
+                           && (ldyi == (ORIGHEIGHT << FRACBITS) / SCREENHEIGHT + 1);
+
     // Patch flags/pointers (constant for the whole call).
     const boolean use_trans = dp_translucent;
     const byte *restrict xlat = dp_translation;
 
     // Shadow blend function (picked once, inlined).
-    const int sa = shadow_alpha; (void)shadow_type; // keep param; alpha is the same
+    const int sa = shadow_alpha;
+    (void)shadow_type; // keep param; alpha is the same
 
     // Shadow placement helper: (+1 vres, +1 vres) screen offset in transposed address space.
     const int shadow_shift = (sh + 1) * vres;
@@ -631,7 +1072,7 @@ void V_DrawShadowedPatchOptional(int x, int y, int shadow_type, patch_t *patch)
     const int sh_limit_shadow = sh - (1 * vres);
 
     // Iterate columns in fixed-point (scaled drawing).
-    for ( ; col < (w << FRACBITS) ; x++, col += ldxi, desttop += sh)
+    for (; col < (w << FRACBITS); x++, col += ldxi, desttop += sh)
     {
         int topdelta = -1;
 
@@ -756,7 +1197,12 @@ void V_DrawShadowedPatchOptional(int x, int y, int shadow_type, patch_t *patch)
             // --- Draw the actual patch (four specialized fast paths) ---
             if (!use_trans)            // Opaque
             {
-                if (!xlat)             // Opaque, no translation
+                if (int_scale && srccol == 0)
+                {
+                    V_DrawGlyphRun(dest, source, xlat, pal, count, vres);
+                    dest += count;
+                }
+                else if (!xlat)        // Opaque, no translation
                 {
                     int n = count;
                     while (n--)
@@ -818,241 +1264,52 @@ void V_DrawShadowedPatchOptional(int x, int y, int shadow_type, patch_t *patch)
 
 void V_DrawShadowedPatchOptionalFade(int x, int y, int shadow_type, patch_t *patch, int alpha)
 {
-    int count, count2, col; 
-    column_t *column; 
-    pixel_t *desttop, *dest; 
-    byte *source; 
-    pixel_t *dest2; 
-    int w; 
- 
-    const int      sw       = SCREENWIDTH; 
-    const int      sh       = SCREENHEIGHT; 
-    const int      ws_delta = WIDESCREENDELTA; 
-    pixel_t *restrict dst_screen = dest_screen; 
-    const pixel_t *restrict pal  = pal_color; 
-    const boolean  use_tc  = vid_truecolor; 
-    const int      vres    = vid_resolution; 
-    const boolean  do_shadow = msg_text_shadows; 
- 
-    const fixed_t ldx  = dx; 
-    const fixed_t ldy  = dy; 
-    const fixed_t ldxi = dxi; 
-    const fixed_t ldyi = dyi; 
- 
-    const byte *restrict xlat = dp_translation; 
- 
-    if (alpha <= 0) 
-    { 
-        return; 
-    } 
- 
-    if (alpha >= 255) 
-    { 
-        V_DrawShadowedPatchOptional(x, y, shadow_type, patch); 
-        return; 
-    } 
- 
-    // For I_BlendDark: lower amount means darker shadow.
-    // Therefore, to fade shadow out with text alpha we must move amount towards 255
-    // as alpha goes to 0 (instead of towards 0).
-    const int sa = 255 - (((255 - shadow_alpha) * alpha) / 255); (void)shadow_type; 
- 
-    const int shadow_shift = (sh + 1) * vres;
- 
-    y -= SHORT(patch->topoffset); 
-    x -= SHORT(patch->leftoffset); 
-    x += ws_delta; 
- 
-    col = 0; 
-    if (x < 0) 
-    { 
-        col += ldxi * ((-x * ldx) >> FRACBITS); 
-        x = 0; 
-    } 
- 
-    desttop = dst_screen + ((x * ldx) >> FRACBITS) * sh + ((y * ldy) >> FRACBITS); 
- 
-    w = SHORT(patch->width); 
-    x = (x * ldx) >> FRACBITS; 
- 
-    const int sh_limit_shadow = sh - (1 * vres); 
- 
-    for ( ; col < (w << FRACBITS) ; x++, col += ldxi, desttop += sh) 
-    { 
-        int topdelta = -1; 
- 
-        if (x >= sw) 
-            break; 
- 
-        column = (column_t *)((byte *)patch + LONG(patch->columnofs[col >> FRACBITS])); 
- 
-        while (column->topdelta != 0xff) 
-        { 
-            int top; 
-            int srccol = 0; 
- 
-            if (column->topdelta <= topdelta) 
-                topdelta += column->topdelta; 
-            else 
-                topdelta = column->topdelta; 
- 
-            top    = ((y + topdelta) * ldy) >> FRACBITS; 
-            source = (byte *)column + 3; 
- 
-            dest  = desttop + ((topdelta * ldy) >> FRACBITS); 
-            dest2 = dest + shadow_shift; 
- 
-            count  = (column->length * ldy) >> FRACBITS; 
-            count2 = count; 
- 
-            if (top + count2 > sh_limit_shadow) 
-                count2 = sh_limit_shadow - top; 
-            if (top + count > sh) 
-                count = sh - top; 
- 
-            if (count < 1 || count2 < 1) 
-            { 
-                column = (column_t *)((byte *)column + column->length + 4); 
-                continue; 
-            } 
- 
-            if (top < 0) 
-            { 
-                const int skip = -top; 
- 
-                if (skip >= count || skip >= count2) 
-                { 
-                    column = (column_t *)((byte *)column + column->length + 4); 
-                    continue; 
-                } 
- 
-                dest   += skip; 
-                dest2  += skip; 
-                srccol += ldyi * skip; 
-                count  -= skip; 
-                count2 -= skip; 
-            } 
- 
-            if (do_shadow && sa > 0) 
-            { 
-                int n = count2; 
-                if (use_tc) 
-                { 
-                    while (n--) { *dest2 = I_BlendDark_32(*dest2, sa); dest2++; } 
-                } 
-                else 
-                { 
-                    while (n--) { *dest2 = I_BlendDark_8(*dest2, sa); dest2++; } 
-                } 
-            } 
- 
-            if (!xlat) 
-            { 
-                int n = count; 
-                while (n--) 
-                { 
-                    const byte s = source[srccol >> FRACBITS]; 
-                    const pixel_t fg = pal[s]; 
-                    *dest = use_tc ? I_BlendOver_32(*dest, fg, alpha) 
-                                   : I_BlendOver_8(*dest, fg, alpha); 
-                    srccol += ldyi; 
-                    dest++; 
-                } 
-            } 
-            else 
-            { 
-                int n = count; 
-                while (n--) 
-                { 
-                    const byte s = xlat[source[srccol >> FRACBITS]]; 
-                    const pixel_t fg = pal[s]; 
-                    *dest = use_tc ? I_BlendOver_32(*dest, fg, alpha) 
-                                   : I_BlendOver_8(*dest, fg, alpha); 
-                    srccol += ldyi; 
-                    dest++; 
-                } 
-            } 
- 
-            column = (column_t *)((byte *)column + column->length + 4); 
-        } 
-    } 
-}
-
-// -----------------------------------------------------------------------------
-// V_DrawPatchFullScreen
-// -----------------------------------------------------------------------------
-
-void V_DrawPatchFullScreen(patch_t *patch, boolean flipped)
-{
-    const int x = DivRoundClosest((ORIGWIDTH - SHORT(patch->width)), 2);
-    static int black = -1;
-
-    patch->leftoffset = 0;
-    patch->topoffset = 0;
-
-    if (black == -1)
-    {
-        black = I_MapRGB(0x00, 0x00, 0x00);
-    }
-
-    // [crispy] fill pillarboxes in widescreen mode
-    if (SCREENWIDTH != NONWIDEWIDTH)
-    {
-        // [PN] Only the areas the patch does not cover: filling the whole
-        // screen first costs a full-screen memset on every title screen frame.
-        const int left = ((x + WIDESCREENDELTA) * dx) >> FRACBITS;
-        const int right = ((x + WIDESCREENDELTA + SHORT(patch->width)) * dx) >> FRACBITS;
-
-        if (left > 0)
-            V_DrawFilledBox(0, 0, left, SCREENHEIGHT, black);
-        if (right < SCREENWIDTH)
-            V_DrawFilledBox(right, 0, SCREENWIDTH - right, SCREENHEIGHT, black);
-    }
-
-    if (flipped)
-    {
-        V_DrawPatchFlipped(x, 0, patch);
-    }
-    else
-    {
-        V_DrawPatch(x, 0, patch);
-    }
-}
-
-// -----------------------------------------------------------------------------
-// V_DrawPatchFlipped
-//  Masks a column based masked pic to the screen.
-//  Flips horizontally, e.g. to mirror face.
-// -----------------------------------------------------------------------------
-
-void V_DrawPatchFlipped(int x, int y, patch_t *patch)
-{
-    int count;
-    int col;
+    int count, count2, col;
     column_t *column;
-    pixel_t *desttop;
-    pixel_t *dest;
+    pixel_t *desttop, *dest;
     byte *source;
+    pixel_t *dest2;
     int w;
 
-    // ---- Hot globals cached locally (helps register allocation) ----
     const int      sw       = SCREENWIDTH;
     const int      sh       = SCREENHEIGHT;
     const int      ws_delta = WIDESCREENDELTA;
     pixel_t *restrict dst_screen = dest_screen;
     const pixel_t *restrict pal  = pal_color;
+    const boolean  use_tc  = vid_truecolor;
+    const int      vres    = vid_resolution;
+    const boolean  do_shadow = msg_text_shadows;
 
     const fixed_t ldx  = dx;
     const fixed_t ldy  = dy;
     const fixed_t ldxi = dxi;
     const fixed_t ldyi = dyi;
 
-    // Position patch (Crispy-style offsets + widescreen).
+    const byte *restrict xlat = dp_translation;
+
+    if (alpha <= 0)
+    {
+        return;
+    }
+
+    if (alpha >= 255)
+    {
+        V_DrawShadowedPatchOptional(x, y, shadow_type, patch);
+        return;
+    }
+
+    // For I_BlendDark: lower amount means darker shadow.
+    // Therefore, to fade shadow out with text alpha we must move amount towards 255
+    // as alpha goes to 0 (instead of towards 0).
+    const int sa = 255 - (((255 - shadow_alpha) * alpha) / 255);
+    (void)shadow_type;
+
+    const int shadow_shift = (sh + 1) * vres;
+
     y -= SHORT(patch->topoffset);
     x -= SHORT(patch->leftoffset);
-    x += ws_delta; // horizontal widescreen offset
+    x += ws_delta;
 
-    // Left clipping in fixed-point column space.
     col = 0;
     if (x < 0)
     {
@@ -1060,85 +1317,120 @@ void V_DrawPatchFlipped(int x, int y, patch_t *patch)
         x = 0;
     }
 
-    // Compute top pointer of the first column on the destination buffer.
-    desttop = dst_screen
-            + ((x * ldx) >> FRACBITS) * sh
-            + ((y * ldy) >> FRACBITS);
+    desttop = dst_screen + ((x * ldx) >> FRACBITS) * sh + ((y * ldy) >> FRACBITS);
 
     w = SHORT(patch->width);
-
-    // Convert x to screen-space pixels once; inner loop just ++x.
     x = (x * ldx) >> FRACBITS;
 
-    // Iterate columns in fixed-point (scaled drawing), mirrored horizontally.
-    for ( ; col < (w << FRACBITS) ; x++, col += ldxi, desttop += sh)
+    const int sh_limit_shadow = sh - (1 * vres);
+
+    for (; col < (w << FRACBITS); x++, col += ldxi, desttop += sh)
     {
         int topdelta = -1;
 
-        // Right clipping: nothing more to draw on this scanline.
         if (x >= sw)
             break;
 
-        // Column pointer from patch data, mirrored: w-1-(col>>FRACBITS)
-        column = (column_t *)((byte *)patch + LONG(patch->columnofs[w - 1 - (col >> FRACBITS)]));
+        column = (column_t *)((byte *)patch + LONG(patch->columnofs[col >> FRACBITS]));
 
-        // Step through the posts in a column.
         while (column->topdelta != 0xff)
         {
             int top;
             int srccol = 0;
 
-            // DeePsea tall-patch support (accumulating topdelta).
             if (column->topdelta <= topdelta)
                 topdelta += column->topdelta;
             else
                 topdelta = column->topdelta;
 
-            // Compute starting y and pointers for this post.
             top    = ((y + topdelta) * ldy) >> FRACBITS;
             source = (byte *)column + 3;
-            dest   = desttop + ((topdelta * ldy) >> FRACBITS);
-            count  = (column->length * ldy) >> FRACBITS;
 
-            // Bottom clip against screen height.
+            dest  = desttop + ((topdelta * ldy) >> FRACBITS);
+            dest2 = dest + shadow_shift;
+
+            count  = (column->length * ldy) >> FRACBITS;
+            count2 = count;
+
+            if (top + count2 > sh_limit_shadow)
+                count2 = sh_limit_shadow - top;
             if (top + count > sh)
                 count = sh - top;
 
-            // If entirely below the screen, stop scanning this column early.
-            if (count < 1)
-                break;
+            if (count < 1 || count2 < 1)
+            {
+                column = (column_t *)((byte *)column + column->length + 4);
+                continue;
+            }
 
-            // Top clip once (remove per-pixel "if (top++ >= 0)").
             if (top < 0)
             {
                 const int skip = -top;
-                if (skip >= count)
+
+                if (skip >= count || skip >= count2)
                 {
-                    // Whole post is above the screen; advance to next post.
                     column = (column_t *)((byte *)column + column->length + 4);
                     continue;
                 }
+
                 dest   += skip;
+                dest2  += skip;
                 srccol += ldyi * skip;
                 count  -= skip;
-                // top is effectively 0 now
+                count2 -= skip;
             }
 
-            // Hot loop: opaque draw, no translation/translucency by design.
+            if (do_shadow && sa > 0)
+            {
+                int n = count2;
+                if (use_tc)
+                {
+                    while (n--)
+                    {
+                        *dest2 = I_BlendDark_32(*dest2, sa);
+                        dest2++;
+                    }
+                }
+                else
+                {
+                    while (n--)
+                    {
+                        *dest2 = I_BlendDark_8(*dest2, sa);
+                        dest2++;
+                    }
+                }
+            }
+
+            if (!xlat)
             {
                 int n = count;
                 while (n--)
                 {
-                    *dest++ = pal[source[srccol >> FRACBITS]];
+                    const byte s = source[srccol >> FRACBITS];
+                    const pixel_t fg = pal[s];
+                    *dest = use_tc ? I_BlendOver_32(*dest, fg, alpha)
+                                   : I_BlendOver_8(*dest, fg, alpha);
                     srccol += ldyi;
+                    dest++;
+                }
+            }
+            else
+            {
+                int n = count;
+                while (n--)
+                {
+                    const byte s = xlat[source[srccol >> FRACBITS]];
+                    const pixel_t fg = pal[s];
+                    *dest = use_tc ? I_BlendOver_32(*dest, fg, alpha)
+                                   : I_BlendOver_8(*dest, fg, alpha);
+                    srccol += ldyi;
+                    dest++;
                 }
             }
 
-            // Next post in this column.
             column = (column_t *)((byte *)column + column->length + 4);
         }
     }
-
 }
 
 // -----------------------------------------------------------------------------
@@ -1146,7 +1438,7 @@ void V_DrawPatchFlipped(int x, int y, patch_t *patch)
 //  Masks a column based translucent masked pic to the screen.
 // -----------------------------------------------------------------------------
 
-void V_DrawTLPatch(int x, int y, patch_t * patch)
+void V_DrawTLPatch(int x, int y, patch_t *patch)
 {
     int count, col;
     column_t *column;
@@ -1285,7 +1577,7 @@ void V_DrawTLPatch(int x, int y, patch_t * patch)
 //  Masks a column based translucent masked pic to the screen.
 // -----------------------------------------------------------------------------
 
-void V_DrawAltTLPatch(int x, int y, patch_t * patch)
+void V_DrawAltTLPatch(int x, int y, patch_t *patch)
 {
     int count, col;
     column_t *column;
@@ -1423,7 +1715,7 @@ void V_DrawAltTLPatch(int x, int y, patch_t * patch)
 //  Draws translucent patch with given alpha value. For TrueColor only.
 // -----------------------------------------------------------------------------
 
-void V_DrawFadePatch (int x, int y, const patch_t *restrict patch, int alpha)
+void V_DrawFadePatch(int x, int y, const patch_t *restrict patch, int alpha)
 {
     // ---- Hot globals cached locally ----
     const int      sw        = SCREENWIDTH;
@@ -1532,13 +1824,18 @@ void V_DrawFadePatch (int x, int y, const patch_t *restrict patch, int alpha)
     }
 }
 
+
+// -----------------------------------------------------------------------------
+// Blocks, fullscreen pictures and flats
+// -----------------------------------------------------------------------------
+
 // -----------------------------------------------------------------------------
 // V_DrawBlock
 //  Draw a linear block of pixels into the view buffer.
 // -----------------------------------------------------------------------------
 
 void V_DrawBlock(int x, int y, int width, int height, pixel_t *src)
-{ 
+{
     // ---- Hot globals cached locally (helps register allocation) ----
     const int      sw   = SCREENWIDTH;
     const int      sh   = SCREENHEIGHT;
@@ -1575,7 +1872,7 @@ void V_DrawBlock(int x, int y, int width, int height, pixel_t *src)
                src + (size_t)i * sh,
                (size_t)height * sizeof(pixel_t));
     }
-} 
+}
 
 // -----------------------------------------------------------------------------
 // V_DrawScaledBlock
@@ -1583,6 +1880,68 @@ void V_DrawBlock(int x, int y, int width, int height, pixel_t *src)
 //  [PN] src is a row-major byte-indexed buffer; the destination screen is
 //  transposed, so output is written column-by-column.
 // -----------------------------------------------------------------------------
+
+typedef struct
+{
+    const byte    *src;
+    pixel_t       *dst;
+    const pixel_t *pal;
+    int            sh;
+    int            y0;
+    int            x0;
+    int            width;
+    int            vres;
+    int            sx0;
+    int            sy0;
+    int            rows;
+    int            tail;
+    int            dw;
+} vscale_job_t;
+
+// [PN] Integer scale: expand a source column once and copy it to its screen
+// columns; column groups are split over the pool.
+static void V_DrawScaledBlockRange(void *userdata, const int g0, const int g1)
+{
+    const vscale_job_t *const job = (const vscale_job_t *) userdata;
+    pixel_t full[ORIGHEIGHT * MAXHIRES];
+    const int vres = job->vres;
+    const int width = job->width;
+    const int rows = job->rows;
+    const int tail = job->tail;
+    const size_t col_bytes = (size_t)(rows * vres + tail) * sizeof(pixel_t);
+
+    for (int g = g0; g < g1; ++g)
+    {
+        const byte *const src = job->src;
+        const int sx = job->sx0 + g;
+        const int xrep = (job->dw - g * vres < vres) ? (job->dw - g * vres) : vres;
+        int sy = job->sy0;
+        int o = 0;
+
+        for (int r = 0; r < rows; ++r)
+        {
+            V_FillPixelRun(full + o, job->pal[src[sy * width + sx]], vres);
+            o += vres;
+            sy++;
+        }
+
+        if (tail > 0)
+        {
+            const pixel_t px = job->pal[src[sy * width + sx]];
+
+            for (int t = 0; t < tail; ++t)
+                full[o++] = px;
+        }
+
+        pixel_t *d = job->dst + (job->x0 + g * vres) * job->sh + job->y0;
+
+        for (int k = 0; k < xrep; ++k)
+        {
+            memcpy(d, full, col_bytes);
+            d += job->sh;
+        }
+    }
+}
 
 void V_DrawScaledBlock(int x, int y, int width, int height, byte *src)
 {
@@ -1606,8 +1965,17 @@ void V_DrawScaledBlock(int x, int y, int width, int height, byte *src)
     // Clip to screen
     int dx0 = rx < 0 ? 0 : rx;
     int dy0 = ry < 0 ? 0 : ry;
-    int dx1 = rx + rw; if (dx1 > sw) dx1 = sw;
-    int dy1 = ry + rh; if (dy1 > sh) dy1 = sh;
+    int dx1 = rx + rw;
+    int dy1 = ry + rh;
+
+    if (dx1 > sw)
+    {
+        dx1 = sw;
+    }
+    if (dy1 > sh)
+    {
+        dy1 = sh;
+    }
 
     const int dw = dx1 - dx0;
     const int dh = dy1 - dy0;
@@ -1617,6 +1985,35 @@ void V_DrawScaledBlock(int x, int y, int width, int height, byte *src)
     // Offsets of the clipped block relative to the un-clipped scaled origin
     const int xoff = dx0 - rx;  // 0..vres-1
     const int yoff = dy0 - ry;  // 0..vres-1
+
+    // [PN] Integer scale: one expanded column per source column.
+    if (vres > 1 && height > 0 && height * vres <= ORIGHEIGHT * MAXHIRES
+    &&  (xoff % vres) == 0 && (yoff % vres) == 0)
+    {
+        vscale_job_t job;
+        const int groups = (dw + vres - 1) / vres;
+
+        job.src = src;
+        job.dst = dst;
+        job.pal = pal;
+        job.sh = sh;
+        job.y0 = dy0;
+        job.x0 = dx0;
+        job.width = width;
+        job.vres = vres;
+        job.sx0 = xoff / vres;
+        job.sy0 = yoff / vres;
+        job.rows = dh / vres;
+        job.tail = dh - job.rows * vres;
+        job.dw = dw;
+
+        if ((size_t) dw * (size_t) dh >= 300000)
+            I_ThreadsRunRange(groups, 16, V_DrawScaledBlockRange, &job);
+        else
+            V_DrawScaledBlockRange(&job, 0, groups);
+
+        return;
+    }
 
     // Vertical accumulator start (same for every column)
     const int src_y0 = (vres > 1) ? (yoff / vres) : yoff;
@@ -1657,100 +2054,6 @@ void V_DrawScaledBlock(int x, int y, int width, int height, byte *src)
     }
 }
 
-// -----------------------------------------------------------------------------
-// V_DrawFilledBox
-// -----------------------------------------------------------------------------
-
-void V_DrawFilledBox(int x, int y, int w, int h, int c)
-{
-    // ---- Hot globals cached locally ----
-    const int      sw = SCREENWIDTH;
-    const int      sh = SCREENHEIGHT;
-    pixel_t *restrict screen = I_VideoBuffer;
-
-#ifdef RANGECHECK
-    if (x < 0 || x + w > sw || y < 0 || y + h > sh)
-    {
-        I_Error("Bad V_DrawFilledBox");
-    }
-#endif
-
-    if (w <= 0 || h <= 0)
-        return;
-
-    pixel_t *restrict col0 = screen + x * sh + y;
-    const pixel_t color = (pixel_t)c;
-
-    // Fill the first column (unrolled)
-    {
-        pixel_t *d = col0;
-        int n = h;
-
-        while (n >= 8)
-        {
-            d[0] = color; d[1] = color; d[2] = color; d[3] = color;
-            d[4] = color; d[5] = color; d[6] = color; d[7] = color;
-            d += 8; n -= 8;
-        }
-        for (; n > 0; n--) // Tail loop, safe & warning-free
-            *d++ = color;
-    }
-
-    if (w == 1)
-        return;
-
-    // Copy the filled column to the remaining columns using memcpy
-    {
-        const size_t col_bytes = (size_t)h * sizeof(*col0);
-        pixel_t *restrict dst = col0 + sh;
-
-        for (int x1 = 1; x1 < w; ++x1)
-        {
-            memcpy(dst, col0, col_bytes);
-            dst += sh;
-        }
-    }
-}
-
-void V_DrawHorizLine(int x, int y, int w, int c)
-{
-    pixel_t *buf;
-    int x1;
-
-    // [crispy] prevent framebuffer overflows
-    if (x + w > (unsigned)SCREENWIDTH)
-	w = SCREENWIDTH - x;
-
-    buf = I_VideoBuffer + x * SCREENHEIGHT + y;
-
-    for (x1 = 0; x1 < w; ++x1)
-    {
-        *buf = c;
-        buf += SCREENHEIGHT;
-    }
-}
-
-void V_DrawVertLine(int x, int y, int h, int c)
-{
-    pixel_t *buf;
-    int y1;
-
-    buf = I_VideoBuffer + x * SCREENHEIGHT + y;
-
-    for (y1 = 0; y1 < h; ++y1)
-    {
-        *buf++ = c;
-    }
-}
-
-void V_DrawBox(int x, int y, int w, int h, int c)
-{
-    V_DrawHorizLine(x, y, w, c);
-    V_DrawHorizLine(x, y+h-1, w, c);
-    V_DrawVertLine(x, y, h, c);
-    V_DrawVertLine(x+w-1, y, h, c);
-}
- 
 static void V_DrawRawScreen(byte *raw, int size)
 {
     int width = size / ORIGHEIGHT;
@@ -1762,38 +2065,23 @@ static void V_DrawRawScreen(byte *raw, int size)
         black = I_MapRGB(0x00, 0x00, 0x00);
     }
 
-    // [crispy] pillar boxing
+    // [PN] Pillar boxing: fill only the parts the scaled block does not cover.
     if (SCREENWIDTH != NONWIDEWIDTH)
     {
-        V_DrawFilledBox(0, 0, SCREENWIDTH, SCREENHEIGHT, black);
+        const int left = (x + WIDESCREENDELTA) * vid_resolution;
+        const int right = left + width * vid_resolution;
+
+        if (left > 0)
+        {
+            V_DrawFilledBox(0, 0, left, SCREENHEIGHT, black);
+        }
+        if (right < SCREENWIDTH)
+        {
+            V_DrawFilledBox(right, 0, SCREENWIDTH - right, SCREENHEIGHT, black);
+        }
     }
 
     V_DrawScaledBlock(x, 0, width, ORIGHEIGHT, raw);
-}
-
-// [crispy] For Heretic and Hexen widescreen support of replacement TITLE,
-// HELP1, etc. These lumps are normally 320 x 200 raw graphics. If the lump
-// size is larger than expected, proceed as if it were a patch.
-void V_DrawFullscreenRawOrPatch(lumpindex_t index)
-{
-    patch_t *patch;
-
-    patch = W_CacheLumpNum(index, PU_CACHE);
-
-    int size = W_LumpLength(index);
-
-    if (V_IsPatchLump(index))
-    {
-        V_DrawPatchFullScreen(patch, false);
-    }
-    else if (size % 200 == 0)
-    {
-        V_DrawRawScreen((byte*)patch, size);
-    }
-    else
-    {
-        I_Error("Invalid fullscreen graphic.");
-    }
 }
 
 // [JN] Draws tiled raw screen of any given size, with support for any rendering.
@@ -1815,6 +2103,86 @@ void V_DrawRawTiled(int width, int height, int v_max, byte *src, pixel_t *dest)
 }
 */
 
+// [FG] check if the lump can be a Doom patch
+// taken from PrBoom+ prboom2/src/r_patch.c:L350-L390
+
+boolean V_IsPatchLump(const int lump)
+{
+    if (lump < 0)
+        return false;
+
+    // Nothing smaller than a minimal patch can be a patch (or a PNG).
+    if (W_LumpLength(lump) < 13)
+    {
+        return false;
+    }
+
+    const patch_t *const patch = (const patch_t *) W_CacheLumpNum(lump, PU_CACHE);
+
+    // [PN] Raw PNG data is not a Doom patch (converted PNGs arrive here as patch_t).
+    if (!memcmp(patch, "\211PNG\r\n\032\n", 8))
+    {
+        return false;
+    }
+
+    // [PN] Measure AFTER caching: a converted PNG patch is larger than the
+    // compressed PNG lump, so using the pre-conversion length here would
+    // wrongly reject valid PNG texture patches (FONTB05 fallback).
+    const int size = lumpinfo[lump]->cache_size > 0 ? lumpinfo[lump]->cache_size
+                                                    : W_LumpLength(lump);
+
+    const int width = SHORT(patch->width);
+    const int height = SHORT(patch->height);
+
+    boolean result = (height > 0 && height <= 16384 && width > 0 && width <= 16384 &&
+                      width < size / 4);
+
+    if (result)
+    {
+        // The dimensions seem like they might be valid for a patch, so
+        // check the column directory for extra security. All columns
+        // must begin after the column directory, and none of them must
+        // point past the end of the patch.
+        for (int x = 0; x < width; ++x)
+        {
+            unsigned int ofs = LONG(patch->columnofs[x]);
+
+            // Need one byte for an empty column
+            // (but there's patches that don't know that!)
+            if (ofs < (unsigned int) width * 4 + 8 ||
+                ofs >= (unsigned int) size)
+            {
+                result = false;
+                break;
+            }
+        }
+    }
+
+    return result;
+}
+
+// [crispy] For Heretic and Hexen widescreen support of replacement TITLE,
+// HELP1, etc. These lumps are normally 320 x 200 raw graphics. If the lump
+// size is larger than expected, proceed as if it were a patch.
+void V_DrawFullscreenRawOrPatch(lumpindex_t index)
+{
+    patch_t *const patch = W_CacheLumpNum(index, PU_CACHE);
+    const int size = W_LumpLength(index);
+
+    if (V_IsPatchLump(index))
+    {
+        V_DrawPatchFullScreen(patch, false);
+    }
+    else if (size % 200 == 0)
+    {
+        V_DrawRawScreen((byte*)patch, size);
+    }
+    else
+    {
+        I_Error("Invalid fullscreen graphic.");
+    }
+}
+
 // -----------------------------------------------------------------------------
 // V_FillFlat
 //  [crispy] Unified function of flat filling. Used for intermission
@@ -1823,6 +2191,95 @@ void V_DrawRawTiled(int width, int height, int v_max, byte *src, pixel_t *dest)
 //  [PN] Transposed: destination columns are pitched by SCREENHEIGHT and each
 //  column's y-run is written contiguously.
 // -----------------------------------------------------------------------------
+
+// [PN] Expand one flat column into runs of vres pixels (vres-specialized).
+static inline void V_ExpandFlatColumn(pixel_t *full, const byte *src, const int sx,
+                                      const pixel_t *pal, int sy, const int rows,
+                                      const int tail, const int vres)
+{
+    int o = 0;
+
+#define V_FLAT_RUN(N) \
+    for (int r = 0; r < rows; ++r) \
+    { \
+        const pixel_t px = pal[src[(sy << 6) + sx]]; \
+        for (int k = 0; k < (N); ++k) \
+            full[o + k] = px; \
+        o += (N); \
+        if (++sy == 64) \
+            sy = 0; \
+    }
+
+    switch (vres)
+    {
+        case 2:  V_FLAT_RUN(2)  break;
+        case 3:  V_FLAT_RUN(3)  break;
+        case 4:  V_FLAT_RUN(4)  break;
+        case 5:  V_FLAT_RUN(5)  break;
+        case 6:  V_FLAT_RUN(6)  break;
+        case 7:  V_FLAT_RUN(7)  break;
+        case 8:  V_FLAT_RUN(8)  break;
+        default:
+            for (int r = 0; r < rows; ++r)
+            {
+                V_FillPixelRun(full + o, pal[src[(sy << 6) + sx]], vres);
+                o += vres;
+                if (++sy == 64)
+                    sy = 0;
+            }
+            break;
+    }
+
+#undef V_FLAT_RUN
+
+    if (tail > 0)
+    {
+        const pixel_t px = pal[src[(sy << 6) + sx]];
+
+        for (int t = 0; t < tail; ++t)
+            full[o++] = px;
+    }
+}
+
+typedef struct
+{
+    pixel_t       *dest;
+    const byte    *src;
+    const pixel_t *pal;
+    int            sh;
+    int            dw;
+    int            dh;
+    int            rows;
+    int            tail;
+    int            sy0;
+    int            sx0;
+    int            vres;
+} vflat_job_t;
+
+// [PN] FillFlat: expand one output column per source column, copy to its columns.
+static void V_FillFlatRange(void *userdata, const int g0, const int g1)
+{
+    const vflat_job_t *const job = (const vflat_job_t *) userdata;
+    pixel_t full[ORIGHEIGHT * MAXHIRES];
+    const int vres = job->vres;
+    const size_t bytes = (size_t) job->dh * sizeof(pixel_t);
+
+    for (int g = g0; g < g1; ++g)
+    {
+        const int col = g * vres;
+        const int xrep = (job->dw - col < vres) ? (job->dw - col) : vres;
+        pixel_t *d = job->dest + col * job->sh;
+
+        V_ExpandFlatColumn(full, job->src, (job->sx0 + g) & 63, job->pal,
+                           job->sy0, job->rows, job->tail, vres);
+
+        for (int xr = 0; xr < xrep; ++xr)
+        {
+            memcpy(d, full, bytes);
+            d += job->sh;
+        }
+    }
+}
 
 void V_FillFlat(int y_start, int y_stop, int x_start, int x_stop,
                 const byte *src, pixel_t *dest)
@@ -1836,6 +2293,33 @@ void V_FillFlat(int y_start, int y_stop, int x_start, int x_stop,
     const int dh = y_stop - y_start;
     if (dw <= 0 || dh <= 0)
         return;
+
+    // [PN] Aligned integer scale: expand one output column, copy to its columns.
+    if (vres > 1 && (y_start % vres) == 0 && (x_start % vres) == 0
+    &&  dh <= ORIGHEIGHT * MAXHIRES)
+    {
+        vflat_job_t job;
+        const int groups = (dw + vres - 1) / vres;
+
+        job.dest = dest;
+        job.src = src;
+        job.pal = pal;
+        job.sh = sh;
+        job.dw = dw;
+        job.dh = dh;
+        job.rows = dh / vres;
+        job.tail = dh - job.rows * vres;
+        job.sy0 = (y_start / vres) & 63;
+        job.sx0 = (x_start / vres) & 63;
+        job.vres = vres;
+
+        if ((size_t) dw * (size_t) dh >= 300000)
+            I_ThreadsRunRange(groups, 32, V_FillFlatRange, &job);
+        else
+            V_FillFlatRange(&job, 0, groups);
+
+        return;
+    }
 
     // Initial source X index and accumulator (constant per column)
     int src_x = (vres > 1) ? ((x_start / vres) & 63) : (x_start & 63);
@@ -1872,35 +2356,10 @@ void V_FillFlat(int y_start, int y_stop, int x_start, int x_stop,
     }
 }
 
-//
-// V_Init
-// 
 
-void V_Init (void) 
-{ 
-    // [crispy] initialize resolution-agnostic patch drawing
-    if (NONWIDEWIDTH && SCREENHEIGHT)
-    {
-        dx = (NONWIDEWIDTH << FRACBITS) / ORIGWIDTH;
-        dxi = (ORIGWIDTH << FRACBITS) / NONWIDEWIDTH + 1;  // [JN] +1 for multiple resolutions
-        dy = (SCREENHEIGHT << FRACBITS) / ORIGHEIGHT;
-        dyi = (ORIGHEIGHT << FRACBITS) / SCREENHEIGHT + 1; // [JN] +1 for multiple resolutions
-    }
-}
-
-// Set the buffer that the code draws to.
-
-void V_UseBuffer(pixel_t *buffer)
-{
-    dest_screen = buffer;
-}
-
-// Restore screen buffer to the i_video screen buffer.
-
-void V_RestoreBuffer(void)
-{
-    dest_screen = I_VideoBuffer;
-}
+// -----------------------------------------------------------------------------
+// Screenshots
+// -----------------------------------------------------------------------------
 
 //
 // SCREEN SHOTS
@@ -1911,7 +2370,7 @@ void V_RestoreBuffer(void)
 // WritePNGfile
 //
 
-static void WritePNGfile (const char *filename)
+static void WritePNGfile(const char *filename)
 {
     byte *data;
     byte *rgb_data = NULL;
@@ -1995,11 +2454,10 @@ static void WriteJPEGfile(const char *filename)
 {
     byte *data;
     int   width, height;
-    FILE *handle;
 
     I_RenderReadPixels(&data, &width, &height);
 
-    handle = M_fopen(filename, "wb");
+    FILE *const handle = M_fopen(filename, "wb");
 
     if (handle != NULL)
     {
@@ -2024,12 +2482,10 @@ static void WriteJPEGfile(const char *filename)
 
 void V_ScreenShot(const char *format)
 {
-    int i;
     char lbmname[16]; // haleyjd 20110213: BUG FIX - 12 is too small!
-    char *file;
     const char *ext;
-    boolean     use_jpeg;
-    
+    boolean use_jpeg;
+
     // [PN] Pick the extension from the cvar, fall back to PNG on garbage.
     if (screenshots_format != NULL && (!strcasecmp(screenshots_format, "jpg")))
     {
@@ -2044,26 +2500,35 @@ void V_ScreenShot(const char *format)
 
     // find a file name to save it to
 
-    for (i=0; i<=9999; i++)
+    for (int i = 0; i <= 9999; i++)
     {
         M_snprintf(lbmname, sizeof(lbmname), format, i, ext);
         // [JN] Construct full path to screenshot file.
-        file = M_StringJoin(screenshotdir, lbmname, NULL);
+        char *const file = M_StringJoin(screenshotdir, lbmname, NULL);
 
         if (!M_FileExists(file))
         {
             if (use_jpeg)
-            WriteJPEGfile(file);
+            {
+                WriteJPEGfile(file);
+            }
             else
-            WritePNGfile(file);
+            {
+                WritePNGfile(file);
+            }
             free(file);
             return;
         }
         free(file);
     }
 
-    I_Error ("V_ScreenShot: Couldn't create a screenshot.");
+    I_Error("V_ScreenShot: Couldn't create a screenshot.");
 }
+
+
+// -----------------------------------------------------------------------------
+// Mouse speed box
+// -----------------------------------------------------------------------------
 
 #define MOUSE_SPEED_BOX_WIDTH  120
 #define MOUSE_SPEED_BOX_HEIGHT 9
@@ -2082,10 +2547,7 @@ static int max_seen_speed = MOUSE_SPEED_BOX_WIDTH - 1;
 
 static void DrawNonAcceleratingBox(int speed)
 {
-    int white;
-    int linelen;
-
-    white = I_MapRGB(0xff, 0xff, 0xff);
+    const int white = I_MapRGB(0xff, 0xff, 0xff);
 
     if (speed > max_seen_speed)
     {
@@ -2093,7 +2555,7 @@ static void DrawNonAcceleratingBox(int speed)
     }
 
     // Draw horizontal "thermometer":
-    linelen = speed * (MOUSE_SPEED_BOX_WIDTH - 1) / max_seen_speed;
+    const int linelen = speed * (MOUSE_SPEED_BOX_WIDTH - 1) / max_seen_speed;
 
     V_DrawHorizLine(MOUSE_SPEED_BOX_X + 1,
                     MOUSE_SPEED_BOX_Y + MOUSE_SPEED_BOX_HEIGHT / 2,
@@ -2102,8 +2564,6 @@ static void DrawNonAcceleratingBox(int speed)
 
 void V_DrawMouseSpeedBox(int speed)
 {
-    int bgcolor, bordercolor, black;
-
     // If the mouse is turned off, don't draw the box at all.
     if (!usemouse)
     {
@@ -2113,9 +2573,9 @@ void V_DrawMouseSpeedBox(int speed)
     // Get palette indices for colors for widget. These depend on the
     // palette of the game being played.
 
-    bgcolor = I_MapRGB(0x77, 0x77, 0x77);
-    bordercolor = I_MapRGB(0x55, 0x55, 0x55);
-    black = I_MapRGB(0x00, 0x00, 0x00);
+    const int bgcolor = I_MapRGB(0x77, 0x77, 0x77);
+    const int bordercolor = I_MapRGB(0x55, 0x55, 0x55);
+    const int black = I_MapRGB(0x00, 0x00, 0x00);
 
     // Calculate box position
 
@@ -2127,69 +2587,4 @@ void V_DrawMouseSpeedBox(int speed)
                     MOUSE_SPEED_BOX_WIDTH - 2, black);
 
     DrawNonAcceleratingBox(speed);
-}
-
-// [FG] check if the lump can be a Doom patch
-// taken from PrBoom+ prboom2/src/r_patch.c:L350-L390
-
-boolean V_IsPatchLump(const int lump)
-{
-    int size;
-    int width, height;
-    const patch_t *patch;
-    boolean result;
-
-    if (lump < 0)
-        return false;
-
-    // Nothing smaller than a minimal patch can be a patch (or a PNG).
-    if (W_LumpLength(lump) < 13)
-    {
-        return false;
-    }
-
-    patch = (const patch_t *) W_CacheLumpNum(lump, PU_CACHE);
-
-    // [PN] Raw PNG data is not a Doom patch (converted PNGs arrive here as patch_t).
-    if (!memcmp(patch, "\211PNG\r\n\032\n", 8))
-    {
-        return false;
-    }
-
-    // [PN] Measure AFTER caching: a converted PNG patch is larger than the
-    // compressed PNG lump, so using the pre-conversion length here would
-    // wrongly reject valid PNG texture patches (FONTB05 fallback).
-    size = lumpinfo[lump]->cache_size > 0 ? lumpinfo[lump]->cache_size
-                                          : W_LumpLength(lump);
-
-    width = SHORT(patch->width);
-    height = SHORT(patch->height);
-
-    result = (height > 0 && height <= 16384 && width > 0 && width <= 16384 &&
-              width < size / 4);
-
-    if (result)
-    {
-        // The dimensions seem like they might be valid for a patch, so
-        // check the column directory for extra security. All columns
-        // must begin after the column directory, and none of them must
-        // point past the end of the patch.
-        int x;
-
-        for (x = 0; x < width; x++)
-        {
-            unsigned int ofs = LONG(patch->columnofs[x]);
-
-            // Need one byte for an empty column
-            // (but there's patches that don't know that!)
-            if (ofs < (unsigned int) width * 4 + 8 ||
-                ofs >= (unsigned int) size)
-            {
-                result = false;
-                break;
-            }
-        }
-    }
-
-    return result;
 }

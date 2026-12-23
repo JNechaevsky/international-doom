@@ -26,45 +26,51 @@
 
 
 // True if any of the segs textures might be visible.
-static boolean segtextured;
+static R_TLS boolean segtextured;
 
 // False if the back side is the same plane.
-static boolean markfloor;
-static boolean markceiling;
+static R_TLS boolean markfloor;
+static R_TLS boolean markceiling;
 
-static boolean maskedtexture;
-static int  toptexture;
-static int  bottomtexture;
-static int  midtexture;
+static R_TLS boolean maskedtexture;
+static R_TLS int  toptexture;
+static R_TLS int  bottomtexture;
+static R_TLS int  midtexture;
 
 // Regular wall
-angle_t         rw_normalangle;
-fixed_t         rw_distance;
-static angle_t  rw_centerangle;
-static fixed_t  rw_x;
-static fixed_t  rw_stopx;
-static fixed_t  rw_offset;
-static int64_t  rw_scale;
-static int64_t  rw_scalestep;
-static fixed_t  rw_midtexturemid;
-static fixed_t  rw_toptexturemid;
-static fixed_t  rw_bottomtexturemid;
+R_TLS angle_t         rw_normalangle;
+R_TLS fixed_t         rw_distance;
+// [PN] Full angle-clipped wall extent for the current R_ClipWallSegment call.
+static R_TLS angle_t  rw_centerangle;
+static R_TLS fixed_t  rw_x;
+static R_TLS fixed_t  rw_stopx;
+static R_TLS fixed_t  rw_offset;
+static R_TLS int64_t  rw_scale;
+static R_TLS int64_t  rw_scalestep;
+static R_TLS fixed_t  rw_midtexturemid;
+static R_TLS fixed_t  rw_toptexturemid;
+static R_TLS fixed_t  rw_bottomtexturemid;
 
-static fixed_t  worldtop;
-static fixed_t  worldbottom;
-static fixed_t  worldhigh;
-static fixed_t  worldlow;
+static R_TLS fixed_t  worldtop;
+static R_TLS fixed_t  worldbottom;
+static R_TLS fixed_t  worldhigh;
+static R_TLS fixed_t  worldlow;
 
-static int64_t  pixhigh;
-static int64_t  pixlow;
-static int64_t  pixhighstep;
-static int64_t  pixlowstep;
+static R_TLS int64_t  pixhigh;
+static R_TLS int64_t  pixlow;
+static R_TLS int64_t  pixhighstep;
+static R_TLS int64_t  pixlowstep;
 
-static int64_t  topfrac;
-static int64_t  topstep;
+static R_TLS int64_t  topfrac;
+static R_TLS int64_t  topstep;
 
-static int64_t  bottomfrac;
-static int64_t  bottomstep;
+static R_TLS int64_t  bottomfrac;
+static R_TLS int64_t  bottomstep;
+
+// [PN] Per-segment column caches for the wall loop (see R_InitColumnMap).
+static R_TLS r_columnmap_t rw_midcolmap;
+static R_TLS r_columnmap_t rw_topcolmap;
+static R_TLS r_columnmap_t rw_botcolmap;
 
 // [PN] Precise wall scaling.
 #define WALLSCALEBITS   (20 - FRACBITS)
@@ -113,9 +119,20 @@ static inline int R_WallBottomToScreen (const int64_t edge)
     return (int)y;
 }
 
-lighttable_t **walllights;
+// [PN] Wall column lookup via cached mask/offset/base; falls back to R_GetColumn()
+// for non-power-of-two widths or an unprepared composite.
+static inline byte *R_WallColumn (const r_columnmap_t *const map, const int col)
+{
+    if (map->base != NULL && map->mask + 1 == map->width)
+    {
+        return (byte *)map->base + map->columnofs[(unsigned)col & (unsigned)map->mask];
+    }
+    return R_GetColumn(map->texnum, col);
+}
 
-int *maskedtexturecol;      // [JN] 32-bit integer math
+R_TLS lighttable_t **walllights;
+
+R_TLS int *maskedtexturecol;      // [JN] 32-bit integer math
 
 
 // -----------------------------------------------------------------------------
@@ -135,6 +152,13 @@ typedef struct
     int64_t  scale0;
     int64_t  scalestep;
     fixed_t  texturemid;
+    // [PN] Workers must not read the caller's TLS render state.
+    int     *maskedcol;
+    int     *floorclip;
+    int     *ceilingclip;
+    lighttable_t *const *walllights;
+    const sector_t *frontsector;
+    void    (*colfunc)(void);
 } rmasked_job_t;
 
 static void R_MaskedSegColumns (void *userdata, const int c0, const int c1)
@@ -142,6 +166,7 @@ static void R_MaskedSegColumns (void *userdata, const int c0, const int c1)
     R_ResetSprunState();
     const rmasked_job_t *const job = (const rmasked_job_t *)userdata;
     const int texnum = job->texnum;
+    int *const maskedcol = job->maskedcol;
     int64_t scale = job->scale0 + (int64_t)c0 * job->scalestep;
 
     dc_texturemid = job->texturemid;
@@ -150,7 +175,7 @@ static void R_MaskedSegColumns (void *userdata, const int c0, const int c1)
     for (int i = c0; i < c1; i++, dc_x++, scale += job->scalestep)
     {
         // calculate lighting
-        if (maskedtexturecol[dc_x] != INT_MAX)  // [JN] 32-bit integer math
+        if (maskedcol[dc_x] != INT_MAX)  // [JN] 32-bit integer math
         {
             spryscale = R_WallScaleToFixed(scale);
 
@@ -161,11 +186,16 @@ static void R_MaskedSegColumns (void *userdata, const int c0, const int c1)
                 // [crispy] brightmaps for mid-textures
                 dc_brightmap = texturebrightmap[texnum];
                 // [PN] Fast path keeps vanilla pointer when sector uses neutral bank 0.
-                const lighttable_t *const base = walllights[MIN(index, MAXLIGHTSCALE-1)];
-                dc_colormap[0] = frontsector->lightbank
-                               ? R_ColLight_Apply(frontsector->lightbank, base)
+                const lighttable_t *const base = job->walllights[MIN(index, MAXLIGHTSCALE-1)];
+                dc_colormap[0] = job->frontsector->lightbank
+                               ? R_ColLight_Apply(job->frontsector->lightbank, base)
                                : (lighttable_t *)base;
                 dc_colormap[1] = vis_brightmaps ? colormaps : dc_colormap[0];
+            }
+            else
+            {
+                // [PN] Worker TLS colormaps are not inherited from the caller.
+                dc_colormap[0] = dc_colormap[1] = fixedcolormap;
             }
 
             // [crispy] apply Killough's int64 sprtopscreen overflow fix
@@ -195,14 +225,14 @@ static void R_MaskedSegColumns (void *userdata, const int c0, const int c1)
             dc_iscale = UINT_MAX / (unsigned)spryscale;
 
             // draw the texture
-            const column_t *const col = (column_t *)((byte *)R_GetColumnMod(texnum,maskedtexturecol[dc_x]) -3);
+            const column_t *const col = (column_t *)((byte *)R_GetColumnMod(texnum,maskedcol[dc_x]) -3);
 
-            R_DrawMaskedColumn (col);
-            maskedtexturecol[dc_x] = INT_MAX;  // [JN] 32-bit integer math
+            R_DrawMaskedColumnClipped(col, job->floorclip[dc_x],
+                                      job->ceilingclip[dc_x], job->colfunc);
+            maskedcol[dc_x] = INT_MAX;  // [JN] 32-bit integer math
         }
     }
 }
-
 
 void R_RenderMaskedSegRange (const drawseg_t *const ds, int x1, int x2)
 {
@@ -223,7 +253,8 @@ void R_RenderMaskedSegRange (const drawseg_t *const ds, int x1, int x2)
     walllights = scalelight[BETWEEN(0, LIGHTLEVELS-1, lightnum)];
 
     maskedtexturecol = ds->maskedtexturecol;
-    int64_t scale = R_ToWallScale(ds->scale1) + (x1 - ds->x1) * ds->scalestep;
+    int64_t scale = (r_slab_active ? ds->slab_scale0 : R_ToWallScale(ds->scale1))
+                  + (x1 - ds->x1) * ds->scalestep;
 
     mfloorclip = ds->sprbottomclip;
     mceilingclip = ds->sprtopclip;
@@ -247,8 +278,6 @@ void R_RenderMaskedSegRange (const drawseg_t *const ds, int x1, int x2)
     if (fixedcolormap)
         dc_colormap[0] = dc_colormap[1] = fixedcolormap;
 
-    // draw the columns
-    // draw the columns
     rmasked_job_t job;
     job.ds = ds;
     job.texnum = texnum;
@@ -256,12 +285,19 @@ void R_RenderMaskedSegRange (const drawseg_t *const ds, int x1, int x2)
     job.scale0 = scale;
     job.scalestep = ds->scalestep;
     job.texturemid = dc_texturemid;
+    job.maskedcol = maskedtexturecol;
+    job.floorclip = mfloorclip;
+    job.ceilingclip = mceilingclip;
+    job.walllights = walllights;
+    job.frontsector = frontsector;
+    job.colfunc = colfunc;
 
     // [PN] Build the composite on the main thread: R_GenerateComposite()
     // allocates from the zone and is not thread-safe.
     R_GetColumnMod(texnum, 0);
 
-    if (x2 - x1 + 1 >= 128)
+    // [PN] No nested pool dispatch from a slab thread: draw its slice inline.
+    if (x2 - x1 + 1 >= 128 && !r_slab_active)
         I_ThreadsRunRange(x2 - x1 + 1, 32, R_MaskedSegColumns, &job);
     else
         R_MaskedSegColumns(&job, 0, x2 - x1 + 1);
@@ -274,76 +310,254 @@ void R_RenderMaskedSegRange (const drawseg_t *const ds, int x1, int x2)
 // Can draw or mark the starting pixel of floor and ceiling textures.
 // -----------------------------------------------------------------------------
 
-static boolean didsolidcol;  // True if at least one column was marked solid
+static R_TLS boolean didsolidcol;  // True if at least one column was marked solid
 
-static void R_RenderSegLoop (void)
+// [PN] R_RenderSegLoopSingle: fast path for a textured single-sided wall (no tiers
+// or solidcol); clipping, visplane marking and lighting match R_RenderSegLoop().
+
+static void R_RenderSegLoopSingle (void)
 {
-    fixed_t texturecolumn = 0;  // [JN] Purely to shut up the compiler.
+    int            x = rw_x;
+    const int      stopx = rw_stopx;
+    int64_t        scale = rw_scale;
+    const int64_t  scalestep = rw_scalestep;
+    int64_t        topfrac_l = topfrac;
+    const int64_t  topstep_l = topstep;
+    int64_t        bottomfrac_l = bottomfrac;
+    const int64_t  bottomstep_l = bottomstep;
+    const angle_t  centerangle = rw_centerangle;
+    const fixed_t  offset = rw_offset;
+    const fixed_t  distance = rw_distance;
+    const fixed_t  midtexturemid_l = rw_midtexturemid;
+    const boolean  do_ceiling = markceiling;
+    const boolean  do_floor = markfloor;
+    const int      midtex = midtexture;
+    const int      lightbank = frontsector->lightbank;
+    const boolean  brightmaps = vis_brightmaps;
+    const lighttable_t *const fixedcm = fixedcolormap;
+    lighttable_t *const *const walllights_l = walllights;
+    visplane_t *const ceilingplane_l = ceilingplane;
+    visplane_t *const floorplane_l = floorplane;
+    const r_columnmap_t *const midcolmap = &rw_midcolmap;
+    const int      texheight_l = textureheight[midtex] >> FRACBITS;
+    const byte    *const brightmap_l = texturebrightmap[midtex];
+    fixed_t texturecolumn = 0;
 
-    for ( ; rw_x < rw_stopx ; rw_x++)
+    for ( ; x < stopx ; x++)
     {
         // mark floor / ceiling areas
-        int yl = R_WallTopToScreen(topfrac);
-        int yh = R_WallBottomToScreen(bottomfrac);
+        int yl = R_WallTopToScreen(topfrac_l);
+        int yh = R_WallBottomToScreen(bottomfrac_l);
 
-        // no space above wall?
-        int r_bottom, r_top = ceilingclip[rw_x]+1;
-      
+        int r_bottom, r_top = ceilingclip[x]+1;
+
         if (yl < r_top)
         {
             yl = r_top;
         }
 
-        if (markceiling)
+        if (do_ceiling)
         {
             r_bottom = yl-1;
 
-            if (r_bottom >= floorclip[rw_x])
+            if (r_bottom >= floorclip[x])
             {
-                r_bottom = floorclip[rw_x]-1;
+                r_bottom = floorclip[x]-1;
             }
-            if (r_top <= r_bottom)
+            if (r_top <= r_bottom && ceilingplane_l != NULL)
             {
-                ceilingplane->top[rw_x] = r_top;
-                ceilingplane->bottom[rw_x] = r_bottom;
+                ceilingplane_l->top[x] = r_top;
+                ceilingplane_l->bottom[x] = r_bottom;
             }
 
-            ceilingclip[rw_x] = r_bottom;
+            ceilingclip[x] = r_bottom;
         }
 
-        r_bottom = floorclip[rw_x]-1;
+        r_bottom = floorclip[x]-1;
 
         if (yh > r_bottom)
         {
             yh = r_bottom;
         }
 
-        if (markfloor)
+        if (do_floor)
         {
-            r_top = yh < ceilingclip[rw_x] ? ceilingclip[rw_x] : yh;
+            r_top = yh < ceilingclip[x] ? ceilingclip[x] : yh;
+
+            if (++r_top <= r_bottom && floorplane_l != NULL)
+            {
+                floorplane_l->top[x] = r_top;
+                floorplane_l->bottom[x] = r_bottom;
+            }
+
+            floorclip[x] = r_top;
+        }
+
+        // texturecolumn and lighting
+        const fixed_t fracscale = R_WallScaleToFixed(scale);
+        const angle_t angle = ((centerangle + xtoviewangle[x]) >> ANGLETOFINESHIFT) & 0xFFF;
+
+        texturecolumn = offset - FixedMul(finetangent[angle], distance);
+        texturecolumn >>= FRACBITS;
+
+        if (!fixedcm)
+        {
+            int index = (fracscale / vid_resolution) >> LIGHTSCALESHIFT;
+
+            if (index >= MAXLIGHTSCALE)
+            {
+                index = MAXLIGHTSCALE-1;
+            }
+
+            const lighttable_t *const base = walllights_l[index];
+            dc_colormap[0] = lightbank
+                           ? R_ColLight_Apply(lightbank, base)
+                           : (lighttable_t *)base;
+            dc_colormap[1] = brightmaps ? colormaps : dc_colormap[0];
+        }
+        else
+        {
+            dc_colormap[0] = dc_colormap[1] = (lighttable_t *)fixedcm;
+        }
+
+        dc_x = x;
+        dc_iscale = UINT_MAX / (unsigned)fracscale;
+
+        // single-sided middle texture
+        dc_yl = yl;
+        dc_yh = yh;
+        dc_texturemid = midtexturemid_l;
+        dc_source = R_WallColumn(midcolmap, texturecolumn);
+        dc_texheight = texheight_l;
+        dc_brightmap = brightmap_l;
+        R_QueueColumn ();
+        ceilingclip[x] = viewheight;
+        floorclip[x] = -1;
+
+        scale += scalestep;
+        topfrac_l += topstep_l;
+        bottomfrac_l += bottomstep_l;
+    }
+
+    rw_x = x;
+    rw_scale = scale;
+    topfrac = topfrac_l;
+    bottomfrac = bottomfrac_l;
+}
+
+static void R_RenderSegLoop (void)
+{
+    // [PN] The common single-sided wall has no tiers at all.
+    if (midtexture)
+    {
+        R_RenderSegLoopSingle ();
+        return;
+    }
+
+    // [PN] Local copies of per-segment state: R_GetColumn()/R_QueueColumn() are opaque,
+    // so this avoids per-iteration global reloads; written back once after the loop.
+    int            x = rw_x;
+    const int      stopx = rw_stopx;
+    int64_t        scale = rw_scale;
+    const int64_t  scalestep = rw_scalestep;
+    int64_t        topfrac_l = topfrac;
+    const int64_t  topstep_l = topstep;
+    int64_t        bottomfrac_l = bottomfrac;
+    const int64_t  bottomstep_l = bottomstep;
+    int64_t        pixhigh_l = pixhigh;
+    const int64_t  pixhighstep_l = pixhighstep;
+    int64_t        pixlow_l = pixlow;
+    const int64_t  pixlowstep_l = pixlowstep;
+    const angle_t  centerangle = rw_centerangle;
+    const fixed_t  offset = rw_offset;
+    const fixed_t  distance = rw_distance;
+    const fixed_t  toptexturemid_l = rw_toptexturemid;
+    const fixed_t  bottomtexturemid_l = rw_bottomtexturemid;
+    const boolean  do_ceiling = markceiling;
+    const boolean  do_floor = markfloor;
+    const boolean  textured = segtextured;
+    const int      toptex = toptexture;
+    const int      bottex = bottomtexture;
+    const boolean  masked = maskedtexture;
+    const int      lightbank = frontsector->lightbank;
+    const boolean  brightmaps = vis_brightmaps;
+    const lighttable_t *const fixedcm = fixedcolormap;
+    lighttable_t *const *const walllights_l = walllights;
+    visplane_t *const ceilingplane_l = ceilingplane;
+    visplane_t *const floorplane_l = floorplane;
+    boolean        solid_marked = false;
+    const r_columnmap_t *const topcolmap = &rw_topcolmap;
+    const r_columnmap_t *const botcolmap = &rw_botcolmap;
+    const int      toptexheight = toptex ? (textureheight[toptex] >> FRACBITS) : 0;
+    const int      bottexheight = bottex ? (textureheight[bottex] >> FRACBITS) : 0;
+    const byte    *const topbrightmap = toptex ? texturebrightmap[toptex] : NULL;
+    const byte    *const botbrightmap = bottex ? texturebrightmap[bottex] : NULL;
+    fixed_t texturecolumn = 0;  // [JN] Purely to shut up the compiler.
+
+    for ( ; x < stopx ; x++)
+    {
+        // mark floor / ceiling areas
+        int yl = R_WallTopToScreen(topfrac_l);
+        int yh = R_WallBottomToScreen(bottomfrac_l);
+
+        // no space above wall?
+        int r_bottom, r_top = ceilingclip[x]+1;
+      
+        if (yl < r_top)
+        {
+            yl = r_top;
+        }
+
+        if (do_ceiling)
+        {
+            r_bottom = yl-1;
+
+            if (r_bottom >= floorclip[x])
+            {
+                r_bottom = floorclip[x]-1;
+            }
+            if (r_top <= r_bottom)
+            {
+                ceilingplane_l->top[x] = r_top;
+                ceilingplane_l->bottom[x] = r_bottom;
+            }
+
+            ceilingclip[x] = r_bottom;
+        }
+
+        r_bottom = floorclip[x]-1;
+
+        if (yh > r_bottom)
+        {
+            yh = r_bottom;
+        }
+
+        if (do_floor)
+        {
+            r_top = yh < ceilingclip[x] ? ceilingclip[x] : yh;
 
             if (++r_top <= r_bottom)
             {
-                floorplane->top[rw_x] = r_top;
-                floorplane->bottom[rw_x] = r_bottom;
+                floorplane_l->top[x] = r_top;
+                floorplane_l->bottom[x] = r_bottom;
             }
 
-            floorclip[rw_x] = r_top;
+            floorclip[x] = r_top;
         }
         
         // texturecolumn and lighting are independent of wall tiers
-        if (segtextured)
+        if (textured)
         {
-            const fixed_t fracscale = R_WallScaleToFixed(rw_scale);
+            const fixed_t fracscale = R_WallScaleToFixed(scale);
 
             // calculate texture offset
             // [PN] ASAN: Keep angle in finetangent array
-            const angle_t angle = ((rw_centerangle + xtoviewangle[rw_x]) >> ANGLETOFINESHIFT) & 0xFFF;
-            texturecolumn = rw_offset - FixedMul(finetangent[angle], rw_distance);
+            const angle_t angle = ((centerangle + xtoviewangle[x]) >> ANGLETOFINESHIFT) & 0xFFF;
+            texturecolumn = offset - FixedMul(finetangent[angle], distance);
             texturecolumn >>= FRACBITS;
 
             // calculate lighting
-            if (!fixedcolormap)
+            if (!fixedcm)
             {
                 int index = (fracscale / vid_resolution) >> LIGHTSCALESHIFT;
 
@@ -354,119 +568,110 @@ static void R_RenderSegLoop (void)
 
                 // [crispy] optional brightmaps
                 // [PN] Fast path keeps vanilla pointer when sector uses neutral bank 0.
-                const lighttable_t *const base = walllights[index];
-                dc_colormap[0] = frontsector->lightbank
-                               ? R_ColLight_Apply(frontsector->lightbank, base)
+                const lighttable_t *const base = walllights_l[index];
+                dc_colormap[0] = lightbank
+                               ? R_ColLight_Apply(lightbank, base)
                                : (lighttable_t *)base;
-                dc_colormap[1] = vis_brightmaps ? colormaps : dc_colormap[0];
+                dc_colormap[1] = brightmaps ? colormaps : dc_colormap[0];
             }
             else
             {
-                dc_colormap[0] = dc_colormap[1] = fixedcolormap;
+                dc_colormap[0] = dc_colormap[1] = (lighttable_t *)fixedcm;
             }
 
-            dc_x = rw_x;
+            dc_x = x;
             dc_iscale = UINT_MAX / (unsigned)fracscale;
         }
 
-        // draw the wall tiers
-        if (midtexture)
+        // [PN] Only two-sided walls reach this loop; single-sided midtexture returned above.
+        if (toptex)
         {
-            // single sided line
-            dc_yl = yl;
-            dc_yh = yh;
-            dc_texturemid = rw_midtexturemid;
-            dc_source = R_GetColumn(midtexture, texturecolumn);
-            dc_texheight = textureheight[midtexture] >> FRACBITS;
-            dc_brightmap = texturebrightmap[midtexture];
-            R_QueueColumn ();
-            ceilingclip[rw_x] = viewheight;
-            floorclip[rw_x] = -1;
+            // top wall
+            const int mid = MIN(R_WallBottomToScreen(pixhigh_l), floorclip[x] - 1);
+            pixhigh_l += pixhighstep_l;
+
+            if (mid >= yl)
+            {
+                dc_yl = yl;
+                dc_yh = mid;
+                dc_texturemid = toptexturemid_l;
+                dc_source = R_WallColumn(topcolmap, texturecolumn);
+                dc_texheight = toptexheight;
+                dc_brightmap = topbrightmap;
+                R_QueueColumn ();
+                ceilingclip[x] = mid;
+            }
+            else
+            {
+                ceilingclip[x] = yl-1;
+            }
         }
         else
         {
-            // two sided line
-            if (toptexture)
+            // no top wall
+            if (do_ceiling)
             {
-                // top wall
-                const int mid = MIN(R_WallBottomToScreen(pixhigh), floorclip[rw_x] - 1);
-                pixhigh += pixhighstep;
-
-                if (mid >= yl)
-                {
-                    dc_yl = yl;
-                    dc_yh = mid;
-                    dc_texturemid = rw_toptexturemid;
-                    dc_source = R_GetColumn(toptexture,texturecolumn);
-                    dc_texheight = textureheight[toptexture]>>FRACBITS;
-                    dc_brightmap = texturebrightmap[toptexture];
-                    R_QueueColumn ();
-                    ceilingclip[rw_x] = mid;
-                }
-                else
-                {
-                    ceilingclip[rw_x] = yl-1;
-                }
-            }
-            else
-            {
-                // no top wall
-                if (markceiling)
-                {
-                    ceilingclip[rw_x] = yl-1;
-                }
-            }
-
-            if (bottomtexture)
-            {
-                // bottom wall
-                const int mid = MAX(R_WallTopToScreen(pixlow), ceilingclip[rw_x] + 1);
-                pixlow += pixlowstep;
-
-                if (mid <= yh)
-                {
-                    dc_yl = mid;
-                    dc_yh = yh;
-                    dc_texturemid = rw_bottomtexturemid;
-                    dc_source = R_GetColumn(bottomtexture,texturecolumn);
-                    dc_texheight = textureheight[bottomtexture]>>FRACBITS;
-                    dc_brightmap = texturebrightmap[bottomtexture];
-                    R_QueueColumn ();
-                    floorclip[rw_x] = mid;
-                }
-                else
-                {
-                    floorclip[rw_x] = yh+1;
-                }
-            }
-            else
-            {
-                // no bottom wall
-                if (markfloor)
-                {
-                    floorclip[rw_x] = yh+1;
-                }
-            }
-
-            // [JN] cph - if we completely blocked further sight through this column,
-            // add this info to the solid columns array for r_bsp.c
-            if ((markceiling || markfloor) && (floorclip[rw_x] <= ceilingclip[rw_x] + 1)) 
-            {
-                solidcol[rw_x] = 1; 
-                didsolidcol = true;
-            }
-
-            if (maskedtexture)
-            {
-                // save texturecol for backdrawing of masked mid texture
-                maskedtexturecol[rw_x] = texturecolumn;
+                ceilingclip[x] = yl-1;
             }
         }
 
-        rw_scale += rw_scalestep;
-        topfrac += topstep;
-        bottomfrac += bottomstep;
+        if (bottex)
+        {
+            // bottom wall
+            const int mid = MAX(R_WallTopToScreen(pixlow_l), ceilingclip[x] + 1);
+            pixlow_l += pixlowstep_l;
+
+            if (mid <= yh)
+            {
+                dc_yl = mid;
+                dc_yh = yh;
+                dc_texturemid = bottomtexturemid_l;
+                dc_source = R_WallColumn(botcolmap, texturecolumn);
+                dc_texheight = bottexheight;
+                dc_brightmap = botbrightmap;
+                R_QueueColumn ();
+                floorclip[x] = mid;
+            }
+            else
+            {
+                floorclip[x] = yh+1;
+            }
+        }
+        else
+        {
+            // no bottom wall
+            if (do_floor)
+            {
+                floorclip[x] = yh+1;
+            }
+        }
+
+        // [JN] cph - if we completely blocked further sight through this column,
+        // add this info to the solid columns array for r_bsp.c
+        if ((do_ceiling || do_floor) && (floorclip[x] <= ceilingclip[x] + 1))
+        {
+            solidcol[x] = 1;
+            solid_marked = true;
+        }
+
+        if (masked)
+        {
+            // save texturecol for backdrawing of masked mid texture
+            maskedtexturecol[x] = texturecolumn;
+        }
+
+        scale += scalestep;
+        topfrac_l += topstep_l;
+        bottomfrac_l += bottomstep_l;
     }
+
+    rw_x = x;
+    rw_scale = scale;
+    topfrac = topfrac_l;
+    bottomfrac = bottomfrac_l;
+    pixhigh = pixhigh_l;
+    pixlow = pixlow_l;
+    didsolidcol = solid_marked;
 }
 
 // -----------------------------------------------------------------------------
@@ -489,9 +694,14 @@ static fixed_t R_ScaleFromGlobalAngle (angle_t visangle)
 //  between start and stop pixels (inclusive).
 // -----------------------------------------------------------------------------
 
-void R_StoreWallRange (int start, int stop)
+// [Alaux] wallstart and wallstop are the edges of the wall
+// clipped to the screen (but not necessarily the slab)
+//
+void R_StoreWallRange (int start, int stop, int wallstart, int wallstop)
 {
-    IDRender.numsegs++;
+    // [PN] Slab threads share IDRender; stats stay serial-only for now.
+    if (!r_slab_active)
+        IDRender.numsegs++;
 
     // [crispy] remove MAXDRAWSEGS Vanilla limit
     if (ds_p == drawsegs+maxdrawsegs)
@@ -574,13 +784,71 @@ void R_StoreWallRange (int start, int stop)
     }
 
     // calculate scale at both ends and step
-    const int steps = MAX(1, stop - start);
+    //
+    // [Alaux] When using multithreading with load balancing, when the slabs are resized,
+    // the walls may shimmer because the texture-mapping parameters differ slightly
+    // depending on where the wall begins and ends on the screen
+    //
+    // To mitigate this, we calculate the scales at the edges of the wall
+    // clipped only to the screen (which will be consistent across slabs)
+    // and use the step between them to calculate the scales at the edges
+    // of the slice of wall that this slab is going to draw
+    //
+    // [PN] Serial K=1 keeps the exact old local-endpoint scale path.
+    fixed_t edge_scale1, edge_delta;
+    int     edge_steps;
+    int     edge_advance = 0;
+    {
+        const fixed_t scale_a = R_ScaleFromGlobalAngle (viewangle + xtoviewangle[start]);
+        const fixed_t scale_b = (stop > start)
+                              ? R_ScaleFromGlobalAngle (viewangle + xtoviewangle[stop])
+                              : scale_a;
 
-    ds_p->scale1 = R_ScaleFromGlobalAngle (viewangle + xtoviewangle[start]);
-    ds_p->scale2 = (stop > start) ? R_ScaleFromGlobalAngle (viewangle + xtoviewangle[stop])
-                                  : ds_p->scale1;
-    rw_scale = R_ToWallScale(ds_p->scale1);
-    ds_p->scalestep = rw_scalestep = R_ToWallScale(ds_p->scale2 - ds_p->scale1) / steps;
+        if (r_slab_wall_edges && wallstop > wallstart)
+        {
+            const int steps = wallstop - wallstart;
+            const fixed_t wall_scale_a = R_ScaleFromGlobalAngle (viewangle + xtoviewangle[wallstart]);
+            const fixed_t wall_scale_b = R_ScaleFromGlobalAngle (viewangle + xtoviewangle[wallstop]);
+            const int64_t full_step = R_ToWallScale(wall_scale_b - wall_scale_a) / steps;
+            const int64_t local_scale = R_ToWallScale(wall_scale_a)
+                                      + (int64_t)(start - wallstart) * full_step;
+
+            rw_scale = local_scale;
+            rw_scalestep = full_step;
+            ds_p->scale1 = R_WallScaleToFixed(local_scale);
+            ds_p->scale2 = (stop > start)
+                         ? R_WallScaleToFixed(local_scale + (int64_t)(stop - start) * full_step)
+                         : ds_p->scale1;
+            ds_p->scalestep = full_step;
+            // [Alaux] Save these for sprite clipping
+            ds_p->clipscale1 = wall_scale_a;
+            ds_p->clipscale2 = wall_scale_b;
+
+            edge_scale1 = wall_scale_a;
+            edge_delta = wall_scale_a - wall_scale_b;
+            edge_steps = steps;
+            edge_advance = start - wallstart;
+        }
+        else
+        {
+            const int steps = MAX(1, stop - start);
+            const int64_t full_scale = R_ToWallScale(scale_a);
+            const int64_t full_step = R_ToWallScale(scale_b - scale_a) / steps;
+
+            ds_p->scale1 = scale_a;
+            ds_p->scale2 = scale_b;
+            ds_p->clipscale1 = scale_a;
+            ds_p->clipscale2 = scale_b;
+            rw_scale = full_scale;
+            ds_p->scalestep = rw_scalestep = full_step;
+
+            edge_scale1 = scale_a;
+            edge_delta = scale_a - scale_b;
+            edge_steps = steps;
+        }
+    }
+
+    ds_p->slab_scale0 = rw_scale;
 
     // calculate texture boundaries
     //  and decide if floor / ceiling marks are needed
@@ -624,9 +892,9 @@ void R_StoreWallRange (int start, int stop)
         ds_p->silhouette = 0;
 
         // [JN] cph - closed 2S line e.g. door
-        if (linedef->r_flags & RF_CLOSED)
+        if (R_GetLineFlags(linedef) & RF_CLOSED)
         {
-            // cph - killough's (outdated) comment follows - this deals with both 
+            // cph - killough's (outdated) comment follows - this deals with both
             // "automap fixes", his and mine
             // killough 1/17/98: this test is required if the fix
             // for the automap bug (r_bsp.c) is used, or else some
@@ -640,7 +908,7 @@ void R_StoreWallRange (int start, int stop)
             ds_p->sprtopclip = screenheightarray;
             ds_p->tsilheight = INT_MIN;
         }
-        else 
+        else
         {
             // [JN] Not solid - old code.
             if (frontsector->interpfloorheight > backsector->interpfloorheight)
@@ -663,9 +931,10 @@ void R_StoreWallRange (int start, int stop)
             {
                 ds_p->silhouette |= SIL_TOP;
                 ds_p->tsilheight = INT_MIN;
-    
+
             }
         }
+
 
         worldhigh = backsector->interpceilingheight - viewz;
         worldlow = backsector->interpfloorheight - viewz;
@@ -724,7 +993,7 @@ void R_StoreWallRange (int start, int stop)
                                    + textureheight[sidedef->toptexture];
 
                 // bottom of texture
-                rw_toptexturemid = vtop - viewz;	
+                rw_toptexturemid = vtop - viewz;
             }
         }
         if (worldlow > worldbottom)
@@ -777,6 +1046,20 @@ void R_StoreWallRange (int start, int stop)
 
             walllights = scalelight[BETWEEN(0, LIGHTLEVELS - 1, lightnum)];
         }
+
+        if (midtexture)
+        {
+            R_InitColumnMap(midtexture, &rw_midcolmap);
+        }
+        if (toptexture)
+        {
+            R_InitColumnMap(toptexture, &rw_topcolmap);
+        }
+        if (bottomtexture)
+        {
+            R_InitColumnMap(bottomtexture, &rw_botcolmap);
+        }
+
     }
 
     // if a floor / ceiling plane is on the wrong side
@@ -798,26 +1081,30 @@ void R_StoreWallRange (int start, int stop)
 
     // calculate incremental stepping values for texture edges
     const int64_t screenmid = (int64_t)centery * WALLEDGEUNIT;
-    const int64_t scaledelta = (int64_t)ds_p->scale1 - ds_p->scale2;
+    const int64_t scaledelta = (int64_t)edge_delta;
 
-    topfrac = screenmid - (int64_t)worldtop * ds_p->scale1;
-    topstep = (int64_t)worldtop * scaledelta / steps;
+    topfrac = screenmid - (int64_t)worldtop * edge_scale1;
+    topstep = (int64_t)worldtop * scaledelta / edge_steps;
+    topfrac += (int64_t)edge_advance * topstep;
 
-    bottomfrac = screenmid - (int64_t)worldbottom * ds_p->scale1;
-    bottomstep = (int64_t)worldbottom * scaledelta / steps;
+    bottomfrac = screenmid - (int64_t)worldbottom * edge_scale1;
+    bottomstep = (int64_t)worldbottom * scaledelta / edge_steps;
+    bottomfrac += (int64_t)edge_advance * bottomstep;
 
     if (backsector)
     {
         if (worldhigh < worldtop)
         {
-            pixhigh = screenmid - (int64_t)worldhigh * ds_p->scale1;
-            pixhighstep = (int64_t)worldhigh * scaledelta / steps;
+            pixhigh = screenmid - (int64_t)worldhigh * edge_scale1;
+            pixhighstep = (int64_t)worldhigh * scaledelta / edge_steps;
+            pixhigh += (int64_t)edge_advance * pixhighstep;
         }
 
         if (worldlow > worldbottom)
         {
-            pixlow = screenmid - (int64_t)worldlow * ds_p->scale1;
-            pixlowstep = (int64_t)worldlow * scaledelta / steps;
+            pixlow = screenmid - (int64_t)worldlow * edge_scale1;
+            pixlowstep = (int64_t)worldlow * scaledelta / edge_steps;
+            pixlow += (int64_t)edge_advance * pixlowstep;
         }
     }
 
@@ -843,13 +1130,15 @@ void R_StoreWallRange (int start, int stop)
         // being made, so we have to override it and split them anyway if that is
         // a possibility, otherwise the floor marking would overwrite the ceiling
         // marking, resulting in HOM.
-        if (markceiling && ceilingplane == floorplane)
         {
-            floorplane = R_DupPlane (floorplane, rw_x, rw_stopx-1);
-        }
-        else
-        {
-            floorplane = R_CheckPlane (floorplane, rw_x, rw_stopx-1);
+            if (markceiling && ceilingplane == floorplane)
+            {
+                floorplane = R_DupPlane (floorplane, rw_x, rw_stopx-1);
+            }
+            else
+            {
+                floorplane = R_CheckPlane (floorplane, rw_x, rw_stopx-1);
+            }
         }
         else
         {

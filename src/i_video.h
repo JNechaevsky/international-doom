@@ -124,6 +124,15 @@ extern SDL_Surface *argbbuffer;
 )
 void I_FinishUpdate (void);
 
+// [PN] Asynchronous upload pipeline: I_BeginFrame() starts a frame in the
+// Doom display loop; other engines never activate it and need not call it.
+void I_EnableAsyncUpload (void);
+void I_AsyncUploadSetAllowed (boolean allowed); // [PN] per-frame gate (fullscreen HUD only)
+void I_BeginFrame (void);
+boolean I_AsyncUploadActive (void);
+void I_AsyncUploadPause (void);
+void I_AsyncUploadResume (void);
+
 void I_ReadScreen (pixel_t* scr);
 
 void I_BeginRead (void);

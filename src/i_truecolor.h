@@ -115,19 +115,30 @@ extern const double colorblind_matrix[][3][3];
     (((((bg) & 0x0000FF00) * (amount)) >> 8) & 0x0000FF00))  \
 )
 
-#define I_BlendDark_8(bg, amount) ( \
-    pal_color[ RGB_TO_PAL( \
-        /* R */ ((((((bg) >> 16) & 0xFF) * (amount) + 255) >> 8) +         \
-               !!(((((bg) >> 16) & 0xFF) * (amount) + 255) >> 8) -         \
-                ((((((bg) >> 16) & 0xFF) * (amount) + 255) >> 8) == 255)), \
-        /* G */ ((((((bg) >>  8) & 0xFF) * (amount) + 255) >> 8) +         \
-               !!(((((bg) >>  8) & 0xFF) * (amount) + 255) >> 8) -         \
-                ((((((bg) >>  8) & 0xFF) * (amount) + 255) >> 8) == 255)), \
-        /* B */  (((((bg)        & 0xFF) * (amount) + 255) >> 8)  +        \
-               !!(((((bg)        & 0xFF) * (amount) + 255) >> 8)) -        \
-                ((((((bg)        & 0xFF) * (amount) + 255) >> 8)) == 255)) \
-    ) ] \
-)
+static inline pixel_t I_BlendDark_8 (uint32_t bg, int amount)
+{
+    // [PN] The old per-channel ((c*amount + 255) >> 8) with its +1/-1 nudge
+    // equals min(31, (c*amount + 511) >> 11) for RGB_TO_PAL's quantized input.
+    // Adding 511 in each packed lane exposes that index directly; amount == 255
+    // is the only value that can overflow a 16-bit lane, so it stays scalar.
+    if (amount == 255)
+    {
+        const int r = (int)((bg >> 16) & 0xFFu);
+        const int g = (int)((bg >>  8) & 0xFFu);
+        const int b = (int)( bg        & 0xFFu);
+        const uint32_t idx = (uint32_t)(((r + 1) >> 3) - (r == 255)) << 10
+                           | (uint32_t)(((g + 1) >> 3) - (g == 255)) << 5
+                           | (uint32_t)(((b + 1) >> 3) - (b == 255));
+
+        return pal_color[rgb_to_pal[idx]];
+    }
+
+    const uint32_t rb = (bg & 0x00FF00FFu) * (uint32_t)amount + 0x01FF01FFu;
+    const uint32_t g  = (bg & 0x0000FF00u) * (uint32_t)amount + 0x0001FF00u;
+
+    return pal_color[rgb_to_pal[((rb >> 17) & 0x7C00u) | ((g >> 14) & 0x03E0u)
+                    | ((rb >> 11) & 0x001Fu)]];
+}
 
 //
 // I_BlendDarkGrayscale
@@ -161,6 +172,11 @@ extern const double colorblind_matrix[][3][3];
 //
 // -----------------------------------------------------------------------------
 
+// [PN] The fixed-alpha 8-bit helpers below blend R and B in the two 16-bit
+// halves of one uint32, and G in its own lane. With Wf + Wb = 2^S, RGB_TO_PAL's
+// >> 3 quantization makes the 15-bit palette index a slice of the weighted
+// sums themselves: R at S+9, G at S+6, B at S+3. This is bit-identical to
+// blending each channel and calling RGB_TO_PAL(), without the extraction.
 //
 // [PN] FUZZTL_ALPHA ≈ 64 (25% opacity)
 //
@@ -171,14 +187,15 @@ extern const double colorblind_matrix[][3][3];
     (((((fg) & 0x00FF00) + ((bg) & 0x00FF00) * 3) >> 2) & 0x00FF00)   \
 )
 
-#define I_BlendOver64_8(bg, fg) \
-( \
-    pal_color[ RGB_TO_PAL( \
-        /* R */ (((((((bg) & 0x00FF00FFu) << 1) + ((bg) & 0x00FF00FFu) + ((fg) & 0x00FF00FFu)) >> 2) & 0x00FF00FFu) >> 16) & 0xFFu, \
-        /* G */ (((((((bg) & 0x0000FF00u) << 1) + ((bg) & 0x0000FF00u) + ((fg) & 0x0000FF00u)) >> 2) & 0x0000FF00u) >>  8) & 0xFFu, \
-        /* B */ ((((((bg)  & 0x00FF00FFu) << 1) + ((bg) & 0x00FF00FFu) + ((fg) & 0x00FF00FFu)) >> 2) & 0x00FF00FFu)        & 0xFFu  \
-    ) ] \
-)
+static inline pixel_t I_BlendOver64_8 (uint32_t bg, uint32_t fg)
+{
+    // [PN] 25 % foreground: (fg + 3*bg) >> 2.
+    const uint32_t rb = (fg & 0x00FF00FFu) + (bg & 0x00FF00FFu) * 3u;
+    const uint32_t g  = (fg & 0x0000FF00u) + (bg & 0x0000FF00u) * 3u;
+
+    return pal_color[rgb_to_pal[((rb >> 11) & 0x7C00u) | ((g >> 8) & 0x03E0u)
+                    | ((rb >> 5) & 0x001Fu)]];
+}
 
 //
 // [PN] TINTTAB_ALPHA ≈ 96 (38% opacity)
@@ -190,17 +207,15 @@ extern const double colorblind_matrix[][3][3];
     (((((fg) & 0x00FF00) * 3 + ((bg) & 0x00FF00) * 5) >> 3) & 0x00FF00)   \
 )
 
-#define I_BlendOver96_8(bg, fg) \
-( \
-    pal_color[ RGB_TO_PAL( \
-        /* R */ ((((((((fg) & 0x00FF00FFu) << 1) + ((fg) & 0x00FF00FFu)) +                                    \
-                     (((bg) & 0x00FF00FFu) << 2) + ((bg) & 0x00FF00FFu)) >> 3) & 0x00FF00FFu) >> 16) & 0xFFu, \
-        /* G */ ((((((((fg) & 0x0000FF00u) << 1) + ((fg) & 0x0000FF00u)) +                                    \
-                     (((bg) & 0x0000FF00u) << 2) + ((bg) & 0x0000FF00u)) >> 3) & 0x0000FF00u) >>  8) & 0xFFu, \
-        /* B */ ((((((((fg) & 0x00FF00FFu) << 1) + ((fg) & 0x00FF00FFu)) +                                    \
-                     (((bg) & 0x00FF00FFu) << 2) + ((bg) & 0x00FF00FFu)) >> 3) & 0x00FF00FFu)      ) & 0xFFu  \
-    ) ] \
-)
+static inline pixel_t I_BlendOver96_8 (uint32_t bg, uint32_t fg)
+{
+    // [PN] 3/8 foreground: (3*fg + 5*bg) >> 3.
+    const uint32_t rb = (fg & 0x00FF00FFu) * 3u + (bg & 0x00FF00FFu) * 5u;
+    const uint32_t g  = (fg & 0x0000FF00u) * 3u + (bg & 0x0000FF00u) * 5u;
+
+    return pal_color[rgb_to_pal[((rb >> 12) & 0x7C00u) | ((g >> 9) & 0x03E0u)
+                    | ((rb >> 6) & 0x001Fu)]];
+}
 
 //
 // [PN] Fastest algorithm for 50% opacity
@@ -212,14 +227,15 @@ extern const double colorblind_matrix[][3][3];
     (((((fg) & 0x00FF00) + ((bg) & 0x00FF00)) >> 1) & 0x00FF00)   \
 )
 
-#define I_BlendOver128_8(bg, fg) \
-( \
-    pal_color[ RGB_TO_PAL( \
-        /* R */ ((((((fg) & 0x00FF00FFu) + ((bg) & 0x00FF00FFu)) >> 1) & 0x00FF00FFu) >> 16) & 0xFFu, \
-        /* G */ ((((((fg) & 0x0000FF00u) + ((bg) & 0x0000FF00u)) >> 1) & 0x0000FF00u) >>  8) & 0xFFu, \
-        /* B */ (((((fg)  & 0x00FF00FFu) + ((bg) & 0x00FF00FFu)) >> 1) & 0x00FF00FFu) & 0xFFu         \
-    ) ] \
-)
+static inline pixel_t I_BlendOver128_8 (uint32_t bg, uint32_t fg)
+{
+    // [PN] 50 % foreground: (fg + bg) >> 1.
+    const uint32_t rb = (fg & 0x00FF00FFu) + (bg & 0x00FF00FFu);
+    const uint32_t g  = (fg & 0x0000FF00u) + (bg & 0x0000FF00u);
+
+    return pal_color[rgb_to_pal[((rb >> 10) & 0x7C00u) | ((g >> 7) & 0x03E0u)
+                    | ((rb >> 4) & 0x001Fu)]];
+}
 
 //
 // [PN] TINTTAB_ALPHA_ALT ≈ 142 (56% opacity)
@@ -231,17 +247,15 @@ extern const double colorblind_matrix[][3][3];
     (((((fg) & 0x00FF00) * 9 + ((bg) & 0x00FF00) * 7) >> 4) & 0x00FF00)   \
 )
 
-#define I_BlendOver142_8(bg, fg) \
-( \
-    pal_color[ RGB_TO_PAL( \
-        /* R */ ((((((((fg) & 0x00FF00FFu) << 3) + ((fg)  & 0x00FF00FFu)) +                                                                 \
-                     (((bg) & 0x00FF00FFu) << 2) + (((bg) & 0x00FF00FFu) << 1) + ((bg) & 0x00FF00FFu)) >> 4) & 0x00FF00FFu) >> 16) & 0xFFu, \
-        /* G */ ((((((((fg) & 0x0000FF00u) << 3) + ((fg)  & 0x0000FF00u)) +                                                                 \
-                     (((bg) & 0x0000FF00u) << 2) + (((bg) & 0x0000FF00u) << 1) + ((bg) & 0x0000FF00u)) >> 4) & 0x0000FF00u) >>  8) & 0xFFu, \
-        /* B */ ((((((((fg) & 0x00FF00FFu) << 3) + ((fg)  & 0x00FF00FFu)) +                                                                 \
-                     (((bg) & 0x00FF00FFu) << 2) + (((bg) & 0x00FF00FFu) << 1) + ((bg) & 0x00FF00FFu)) >> 4) & 0x00FF00FFu)      ) & 0xFFu  \
-    ) ] \
-)
+static inline pixel_t I_BlendOver142_8 (uint32_t bg, uint32_t fg)
+{
+    // [PN] 9/16 foreground: (9*fg + 7*bg) >> 4.
+    const uint32_t rb = (fg & 0x00FF00FFu) * 9u + (bg & 0x00FF00FFu) * 7u;
+    const uint32_t g  = (fg & 0x0000FF00u) * 9u + (bg & 0x0000FF00u) * 7u;
+
+    return pal_color[rgb_to_pal[((rb >> 13) & 0x7C00u) | ((g >> 10) & 0x03E0u)
+                    | ((rb >> 7) & 0x001Fu)]];
+}
 
 //
 // [PN] TRANMAP_ALPHA ≈ 168 (66% opacity)
@@ -253,14 +267,15 @@ extern const double colorblind_matrix[][3][3];
     (((((fg) & 0x00FF00) * 3 + ((bg) & 0x00FF00)) >> 2) & 0x00FF00)   \
 )
 
-#define I_BlendOver168_8(bg, fg) \
-( \
-    pal_color[ RGB_TO_PAL( \
-        /* R */ ((((((((fg) & 0x00FF00FFu) * 3u) + ((bg) & 0x00FF00FFu)) >> 2) & 0x00FF00FFu) >> 16) & 0xFFu), \
-        /* G */ ((((((((fg) & 0x0000FF00u) * 3u) + ((bg) & 0x0000FF00u)) >> 2) & 0x0000FF00u) >>  8) & 0xFFu), \
-        /* B */ (((((((fg)  & 0x00FF00FFu) * 3u) + ((bg) & 0x00FF00FFu)) >> 2) & 0x00FF00FFu)       & 0xFFu)  \
-    ) ] \
-)
+static inline pixel_t I_BlendOver168_8 (uint32_t bg, uint32_t fg)
+{
+    // [PN] 3/4 foreground: (3*fg + bg) >> 2.
+    const uint32_t rb = (fg & 0x00FF00FFu) * 3u + (bg & 0x00FF00FFu);
+    const uint32_t g  = (fg & 0x0000FF00u) * 3u + (bg & 0x0000FF00u);
+
+    return pal_color[rgb_to_pal[((rb >> 11) & 0x7C00u) | ((g >> 8) & 0x03E0u)
+                    | ((rb >> 5) & 0x001Fu)]];
+}
 
 
 // -----------------------------------------------------------------------------

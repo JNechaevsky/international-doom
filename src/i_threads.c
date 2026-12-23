@@ -13,13 +13,11 @@
 // GNU General Public License for more details.
 //
 // DESCRIPTION:
-//  Threaded rasterization of the software renderer. The wall, sky and plane
-//  passes only record their per-column and per-span parameters; the pixels
-//  are filled afterwards, column tile by column tile, on SDL threads.
-//  The same pool also runs masked mid-texture and sprite columns and wide
-//  2D patches, split into column ranges with I_ThreadsRunRange().
+//  Worker pool shared by column-slab rendering and 2D range drawing.
+//  I_ThreadsRunRange() splits work into column ranges across SDL threads.
 //
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <SDL.h>
@@ -30,43 +28,9 @@
 #include "i_threads.h"
 
 
-// Columns per tile. Smaller tiles balance the load better, larger tiles
-// reduce the number of span pieces crossing a tile boundary.
-
-#define TILE_WIDTH  64
-
 // Maximum number of rendering threads, the main thread included.
 
 #define MAX_THREADS 16
-
-typedef struct
-{
-    i_drawcmd_t *items;
-    int          count;
-    int          capacity;
-} cmdlist_t;
-
-typedef struct
-{
-    int     index;      // index into columns or spans
-    int     x1;
-    int     x2;
-    boolean span;       // false = column command
-} tileitem_t;
-
-typedef struct
-{
-    tileitem_t *items;
-    int         count;
-    int         capacity;
-} tile_t;
-
-static tile_t *tiles;
-static int     numtiles;
-static int     maxtiles;
-
-static cmdlist_t columns;
-static cmdlist_t spans;
 
 // Worker pool.
 
@@ -74,12 +38,8 @@ static SDL_Thread   *workers[MAX_THREADS];
 static int           numworkers;
 static SDL_sem      *wake_sem;
 static SDL_sem      *done_sem;
-static SDL_atomic_t next_tile;
+static SDL_atomic_t active_workers;
 static boolean       pool_shutdown;
-
-// Per job state, published to the workers before they are woken up.
-
-static i_drawapply_t job_apply;
 
 // Parallel-for job state.
 
@@ -87,63 +47,6 @@ static i_threadsrange_t range_fn;
 static void *range_data;
 static int range_chunk, range_count, range_tasks;
 static SDL_atomic_t next_task;
-
-
-// -----------------------------------------------------------------------------
-// I_ThreadsGrow
-//  Makes room for one more item in a growable list.
-// -----------------------------------------------------------------------------
-
-static void I_ThreadsGrow (void **items, int *capacity, int count, size_t size)
-{
-    if (count < *capacity)
-        return;
-
-    *capacity = (*capacity == 0) ? 64 : *capacity * 2;
-    *items = I_Realloc(*items, (size_t)*capacity * size);
-
-    if (*items == NULL)
-        I_Error("I_ThreadsGrow: out of memory");
-}
-
-
-// -----------------------------------------------------------------------------
-// I_ThreadsRunTile
-// Applies all commands recorded for one tile, in the recorded order.
-// -----------------------------------------------------------------------------
-
-static void I_ThreadsRunTile (const int t, const i_drawapply_t apply)
-{
-    const tile_t *const tile = &tiles[t];
-
-    for (int i = 0; i < tile->count; ++i)
-    {
-        const tileitem_t *const item = &tile->items[i];
-        const i_drawcmd_t *const cmd = item->span ? &spans.items[item->index]
-                                                  : &columns.items[item->index];
-
-        apply(cmd, item->x1, item->x2);
-    }
-}
-
-
-// -----------------------------------------------------------------------------
-// I_ThreadsTakeTiles
-// Takes tiles from the shared queue until it is empty.
-// -----------------------------------------------------------------------------
-
-static void I_ThreadsTakeTiles (void)
-{
-    for (;;)
-    {
-        const int t = SDL_AtomicAdd(&next_tile, 1);
-
-        if (t >= numtiles)
-            break;
-
-        I_ThreadsRunTile(t, job_apply);
-    }
-}
 
 
 // -----------------------------------------------------------------------------
@@ -186,12 +89,11 @@ static int I_ThreadsWorker (void *unused)
         if (pool_shutdown)
             break;
 
-        if (range_tasks > 0)
-            I_ThreadsTakeRange();
-        else
-            I_ThreadsTakeTiles();
+        I_ThreadsTakeRange();
 
-        SDL_SemPost(done_sem);
+        // [PN] The last worker to finish signals the single done event.
+        if (SDL_AtomicDecRef(&active_workers))
+            SDL_SemPost(done_sem);
     }
 
     return 0;
@@ -256,13 +158,19 @@ static void I_ThreadsStopWorkers (void)
 
 static int I_ThreadsDesiredThreads (void)
 {
-    int threads = SDL_GetCPUCount();
+    // [PN] CPU count is fixed at runtime: query SDL once, keep the capped result.
+    static int threads;
 
-    if (threads < 1)
-        threads = 1;
+    if (threads == 0)
+    {
+        threads = SDL_GetCPUCount();
 
-    if (threads > MAX_THREADS)
-        threads = MAX_THREADS;
+        if (threads < 1)
+            threads = 1;
+
+        if (threads > MAX_THREADS)
+            threads = MAX_THREADS;
+    }
 
     return threads;
 }
@@ -274,180 +182,30 @@ int I_ThreadsNumThreads (void)
 
 
 // -----------------------------------------------------------------------------
-// I_ThreadsBegin
-// Starts recording a frame for the given (unscaled) view width.
-// -----------------------------------------------------------------------------
-
-void I_ThreadsBegin (const int width)
-{
-    const int want = (width + TILE_WIDTH - 1) / TILE_WIDTH;
-
-    if (want > maxtiles)
-    {
-        tile_t *newtiles = realloc(tiles, (size_t)want * sizeof(*newtiles));
-
-        if (newtiles == NULL)
-            I_Error("I_ThreadsBegin: out of memory");
-
-        memset(newtiles + maxtiles, 0, (size_t)(want - maxtiles) * sizeof(*newtiles));
-
-        tiles = newtiles;
-        maxtiles = want;
-    }
-    else if (want < numtiles)
-    {
-        // The view got narrower (screen size or renderer resolution changed),
-        // release the tiles that are no longer in use.
-        for (int i = want; i < numtiles; ++i)
-        {
-            free(tiles[i].items);
-
-            tiles[i].items = NULL;
-            tiles[i].count = 0;
-            tiles[i].capacity = 0;
-        }
-    }
-
-    numtiles = want;
-
-    columns.count = 0;
-    spans.count = 0;
-
-    for (int i = 0; i < numtiles; ++i)
-        tiles[i].count = 0;
-}
-
-
-// -----------------------------------------------------------------------------
-// I_ThreadsAddColumn
-// Records a draw command covering a single screen column.
-// -----------------------------------------------------------------------------
-
-void I_ThreadsAddColumn (const i_drawcmd_t *const cmd)
-{
-    if (numtiles <= 0)
-        return;
-
-    const int tile = cmd->x1 / TILE_WIDTH;
-
-    if (tile < 0 || tile >= numtiles)
-        return;
-
-    I_ThreadsGrow((void **)&columns.items, &columns.capacity,
-                   columns.count, sizeof(*columns.items));
-
-    columns.items[columns.count] = *cmd;
-    const int index = columns.count++;
-
-    I_ThreadsGrow((void **)&tiles[tile].items, &tiles[tile].capacity,
-                   tiles[tile].count, sizeof(*tiles[tile].items));
-
-    tileitem_t *const item = &tiles[tile].items[tiles[tile].count++];
-    item->index = index;
-    item->span = false;
-    item->x1 = item->x2 = cmd->x1;
-}
-
-
-// -----------------------------------------------------------------------------
-// I_ThreadsAddSpan
-// Records a draw command covering a horizontal range of screen columns and
-// splits it between every tile the range crosses.
-// -----------------------------------------------------------------------------
-
-void I_ThreadsAddSpan (const i_drawcmd_t *const cmd)
-{
-    if (numtiles <= 0)
-        return;
-
-    I_ThreadsGrow((void **)&spans.items, &spans.capacity,
-                   spans.count, sizeof(*spans.items));
-
-    spans.items[spans.count] = *cmd;
-    const int index = spans.count++;
-
-    int t1 = cmd->x1 / TILE_WIDTH;
-    int t2 = cmd->x2 / TILE_WIDTH;
-
-    if (t1 < 0)
-        t1 = 0;
-    if (t2 >= numtiles)
-        t2 = numtiles - 1;
-
-    for (int t = t1; t <= t2; ++t)
-    {
-        const int start = t * TILE_WIDTH;
-        const int end = start + TILE_WIDTH - 1;
-        const int x1 = (cmd->x1 > start) ? cmd->x1 : start;
-        const int x2 = (cmd->x2 < end) ? cmd->x2 : end;
-
-        if (x1 > x2)
-            continue;
-
-        I_ThreadsGrow((void **)&tiles[t].items, &tiles[t].capacity,
-                       tiles[t].count, sizeof(*tiles[t].items));
-
-        tileitem_t *const item = &tiles[t].items[tiles[t].count++];
-        item->index = index;
-        item->span = true;
-        item->x1 = x1;
-        item->x2 = x2;
-    }
-}
-
-
-// -----------------------------------------------------------------------------
-// I_ThreadsReplay
-// Applies everything recorded since I_ThreadsBegin() and clears the queues.
-// -----------------------------------------------------------------------------
-
-void I_ThreadsReplay (const i_drawapply_t apply)
-{
-    if (numtiles <= 0)
-        return;
-
-    const int threads = I_ThreadsDesiredThreads();
-
-    if (threads != numworkers + 1)
-    {
-        I_ThreadsStopWorkers();
-
-        if (threads > 1)
-            I_ThreadsStartWorkers(threads);
-    }
-
-    job_apply = apply;
-
-    if (numworkers > 0)
-    {
-        SDL_AtomicSet(&next_tile, 0);
-
-        for (int i = 0; i < numworkers; ++i)
-            SDL_SemPost(wake_sem);
-
-        I_ThreadsTakeTiles();
-
-        for (int i = 0; i < numworkers; ++i)
-            SDL_SemWait(done_sem);
-    }
-    else
-    {
-        for (int t = 0; t < numtiles; ++t)
-            I_ThreadsRunTile(t, apply);
-    }
-
-    columns.count = 0;
-    spans.count = 0;
-
-    for (int i = 0; i < numtiles; ++i)
-        tiles[i].count = 0;
-}
-
-
-// -----------------------------------------------------------------------------
 // I_ThreadsRunRange
 // Runs fn(userdata, start, end) over [0, count) in chunks, on the pool.
 // -----------------------------------------------------------------------------
+
+// [PN] Simple reusable barrier. Safe here because I_ThreadsRunRange(count, 1)
+// runs exactly `count` slabs concurrently (main + count-1 workers).
+static SDL_atomic_t barrier_arrived;
+static SDL_atomic_t barrier_gen;
+
+void I_ThreadsBarrier (const int count)
+{
+    const int gen = SDL_AtomicGet(&barrier_gen);
+
+    if (SDL_AtomicAdd(&barrier_arrived, 1) + 1 == count)
+    {
+        SDL_AtomicSet(&barrier_arrived, 0);
+        SDL_AtomicAdd(&barrier_gen, 1);
+    }
+    else
+    {
+        while (SDL_AtomicGet(&barrier_gen) == gen)
+            SDL_Delay(0);
+    }
+}
 
 void I_ThreadsRunRange (const int count, const int chunk, i_threadsrange_t fn, void *userdata)
 {
@@ -470,17 +228,23 @@ void I_ThreadsRunRange (const int count, const int chunk, i_threadsrange_t fn, v
     range_count = count;
     range_tasks = (count + chunk - 1) / chunk;
 
-    if (numworkers > 0)
+    if (numworkers > 0 && range_tasks > 1)
     {
-        SDL_AtomicSet(&next_task, 0);
+        // [PN] Main takes a chunk: wake range_tasks - 1 workers; one chunk runs inline.
+        int wake = range_tasks - 1;
 
-        for (int i = 0; i < numworkers; ++i)
+        if (wake > numworkers)
+            wake = numworkers;
+
+        SDL_AtomicSet(&next_task, 0);
+        SDL_AtomicSet(&active_workers, wake);
+
+        for (int i = 0; i < wake; ++i)
             SDL_SemPost(wake_sem);
 
         I_ThreadsTakeRange();
 
-        for (int i = 0; i < numworkers; ++i)
-            SDL_SemWait(done_sem);
+        SDL_SemWait(done_sem);
     }
     else
     {
@@ -499,3 +263,130 @@ void I_ThreadsRunRange (const int count, const int chunk, i_threadsrange_t fn, v
     range_tasks = 0;
 }
 
+
+// -----------------------------------------------------------------------------
+// Shared slab helpers (Doom and Heretic)
+// -----------------------------------------------------------------------------
+
+static int slab_env_k = -2;
+
+int I_SlabEnvK (void)
+{
+    if (slab_env_k == -2)
+    {
+        const char *const s = getenv("R_SLAB_K");
+        slab_env_k = s ? atoi(s) : -1;
+    }
+
+    return slab_env_k;
+}
+
+int I_SlabChooseK (const int viewwidth)
+{
+    int k = I_SlabEnvK();
+
+    if (k < 0)
+    {
+        const int threads = I_ThreadsNumThreads();
+
+        k = (threads >= I_SLAB_MAX) ? I_SLAB_MAX
+          : (threads >= 8) ? 8 : 1;
+    }
+
+    // [PN] 0/1 = one full-width serial slab (old "serial reference" semantics).
+    if (k < 1)
+        k = 1;
+
+    if (k > I_ThreadsNumThreads())
+        k = I_ThreadsNumThreads();
+    if (k > I_SLAB_MAX)
+        k = I_SLAB_MAX;
+
+    while (k > 1 && viewwidth / k < 32)
+        k--;
+
+    return k;
+}
+
+void I_SlabBalanceInit (i_slabbalance_t *const balance, const int width, const int k)
+{
+    for (int i = 0; i <= k; i++)
+        balance->bounds[i] = (width * i) / k;
+    for (int i = 0; i < k; i++)
+        balance->work[i] = 0.0;
+    balance->k = k;
+    balance->width = width;
+}
+
+// [PN] Adaptive load balancing: every frame slowly move a small share of the
+// view width from slower slabs to faster ones. Output is independent of the
+// split points; the plan is damped and has hysteresis.
+void I_SlabBalanceNext (i_slabbalance_t *const balance, const i_slabctx_t *const ctx)
+{
+    const int width = balance->width;
+    const int k = balance->k;
+    double total = 0.0;
+
+    for (int i = 0; i < k; i++)
+    {
+        const double w = (double)ctx[i].time_us;
+        balance->work[i] = balance->work[i] * 0.9 + w * 0.1;
+        total += balance->work[i];
+    }
+    if (total <= 0.0)
+        return;
+
+    const double ideal = 1.0 / k;
+    int over = 0, under = 0;
+    double worst = 0.0;
+    double tp[I_SLAB_MAX];
+
+    for (int i = 0; i < k; i++)
+    {
+        tp[i] = balance->work[i] / total;
+        if (tp[i] > ideal)
+            over++;
+        else
+            under++;
+        if (tp[i] > worst)
+            worst = tp[i];
+    }
+
+    if (worst <= ideal * 1.10)
+        return;
+
+    const double shuffle = ideal * 0.25;
+    double remove = shuffle / 2.0;
+    double add = shuffle - remove;
+    if (over > 0)
+        remove /= over;
+    if (under > 0)
+        add /= under;
+
+    double widths[I_SLAB_MAX];
+    double sum = 0.0;
+    for (int i = 0; i < k; i++)
+    {
+        const double oldw =
+            (double)(balance->bounds[i + 1] - balance->bounds[i]) / width;
+        const double imbalance = fabs(tp[i] - ideal);
+        widths[i] = (imbalance > ideal * 0.10)
+                  ? oldw + ((tp[i] > ideal) ? -remove : add)
+                  : oldw;
+        sum += widths[i];
+    }
+    if (sum <= 0.0)
+        return;
+
+    int start = 0;
+    double cum = 0.0;
+    for (int i = 0; i < k - 1; i++)
+    {
+        cum += widths[i] / sum;
+        int end = (int)lround((double)width * cum);
+        end = MAX(end, start + 1);
+        end = MIN(end, width - (k - 1 - i));
+        balance->bounds[i + 1] = end;
+        start = end;
+    }
+}

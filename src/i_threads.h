@@ -13,11 +13,9 @@
 // GNU General Public License for more details.
 //
 // DESCRIPTION:
-//  Threaded rasterization of the software renderer. The wall, sky and plane
-//  passes only record their per-column and per-span parameters; the pixels
-//  are filled afterwards, column tile by column tile, on SDL threads.
-//  The same pool also runs masked mid-texture and sprite columns and wide
-//  2D patches, split into column ranges with I_ThreadsRunRange().
+//  Worker pool for column-slab rendering and 2D drawing. Wide patches,
+//  scaled blocks, flats, masked/sprite columns and slab tasks are split
+//  into column ranges with I_ThreadsRunRange().
 //
 
 #pragma once
@@ -60,17 +58,41 @@ typedef struct
     fixed_t ystep;              // span command
 } i_drawcmd_t;
 
-// A recorded command applied to a range of columns [x1, x2].
-// Column commands ignore the range and use their own parameters.
-typedef void (*i_drawapply_t)(const i_drawcmd_t *cmd, int x1, int x2);
-
-extern void I_ThreadsBegin (const int width);
-extern void I_ThreadsAddColumn (const i_drawcmd_t *const cmd);
-extern void I_ThreadsAddSpan (const i_drawcmd_t *const cmd);
-extern void I_ThreadsReplay (const i_drawapply_t apply);
-
 typedef void (*i_threadsrange_t)(void *userdata, int start, int end);
+// [PN] Barrier for a multi-threaded range pass: all `count` tasks must participate.
+extern void I_ThreadsBarrier (const int count);
 extern void I_ThreadsRunRange (const int count, const int chunk, i_threadsrange_t fn, void *userdata);
 
 // Number of threads the pool will use, the main thread included.
 extern int I_ThreadsNumThreads (void);
+
+// -----------------------------------------------------------------------------
+// [PN] Shared slab helpers.
+//
+// Column-slab rendering is used by all three games. The engine-independent
+// parts live in i_threads.c: slab contexts, env/K policy and adaptive load
+// balancing.
+// -----------------------------------------------------------------------------
+
+#define I_SLAB_MAX 16
+
+typedef struct
+{
+    int      startcol;
+    int      endcol;
+    uint64_t time_us;
+} i_slabctx_t;
+
+typedef struct
+{
+    int    bounds[I_SLAB_MAX + 1];
+    double work[I_SLAB_MAX];
+    int    k;
+    int    width;
+} i_slabbalance_t;
+
+extern int     I_SlabEnvK (void);
+extern int     I_SlabChooseK (const int viewwidth);
+extern void    I_SlabBalanceInit (i_slabbalance_t *const balance, const int width, const int k);
+extern void    I_SlabBalanceNext (i_slabbalance_t *const balance,
+                                  const i_slabctx_t *const ctx);

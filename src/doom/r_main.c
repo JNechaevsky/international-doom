@@ -18,6 +18,7 @@
 
 #define _USE_MATH_DEFINES
 #include <math.h>
+#include <stdlib.h> // [PN] slab config env
 #include "doomstat.h"
 #include "p_local.h"
 #include "v_video.h"
@@ -26,7 +27,10 @@
 #include "id_vars.h"
 #include "id_func.h"
 #include "i_threads.h"
+#include "i_timer.h"
 
+extern int *switchlist;
+extern int numswitches;
 
 // Fineangles in the SCREENWIDTH wide window.
 #define FIELDOFVIEW 2048
@@ -40,6 +44,12 @@ int viewangleoffset;
 
 // increment every time a check is made
 int validcount = 1;
+
+// [PN] Column-slab render contexts: per-thread slab bounds.
+R_TLS int r_slab_active;
+R_TLS int r_slab_start;
+R_TLS int r_slab_end;
+int r_slab_wall_edges;
 
 lighttable_t *fixedcolormap;
 
@@ -120,7 +130,7 @@ int BMAPMAXDIMINDEX;
 int BMAPANIMSHIFT;
 
 
-void (*colfunc) (void);
+R_TLS void (*colfunc) (void);
 void (*basecolfunc) (void);
 void (*fuzzcolfunc) (void);
 void (*fuzztlcolfunc) (void);
@@ -211,13 +221,9 @@ int R_PointOnSegSide (fixed_t x, fixed_t y, const seg_t *const line)
 // [PN] Reformatted for readability and reduced nesting
 // -----------------------------------------------------------------------------
 
-static angle_t R_PointToAngleSlope (fixed_t x, fixed_t y,
-                                    int(*slope_div)(unsigned int num, unsigned int den))
+static angle_t R_PointToAngleRelative (fixed_t x, fixed_t y,
+                                       int(*slope_div)(unsigned int num, unsigned int den))
 {
-    // [PN] Shift to local player coordinates
-    x -= viewx;
-    y -= viewy;
-
     // [PN] If the point matches the player's position
     if (!x && !y)
         return 0;
@@ -258,6 +264,13 @@ static angle_t R_PointToAngleSlope (fixed_t x, fixed_t y,
     }
 }
 
+static angle_t R_PointToAngleSlope (fixed_t x, fixed_t y,
+                                    int(*slope_div)(unsigned int num, unsigned int den))
+{
+    // [PN] Shift to local player coordinates
+    return R_PointToAngleRelative(x - viewx, y - viewy, slope_div);
+}
+
 angle_t R_PointToAngle (fixed_t x, fixed_t y)
 {
     return R_PointToAngleSlope (x, y, SlopeDiv);
@@ -268,19 +281,21 @@ angle_t R_PointToAngle (fixed_t x, fixed_t y)
 angle_t R_PointToAngleCrispy (fixed_t x, fixed_t y)
 {
     // [crispy] fix overflows for very long distances
-    const int64_t y_viewy = (int64_t)y - viewy;
-    const int64_t x_viewx = (int64_t)x - viewx;
+    int64_t y_viewy = (int64_t)y - viewy;
+    int64_t x_viewx = (int64_t)x - viewx;
 
     // [crispy] the worst that could happen is e.g. INT_MIN-INT_MAX = 2*INT_MIN
     if (x_viewx < INT_MIN || x_viewx > INT_MAX
     ||  y_viewy < INT_MIN || y_viewy > INT_MAX)
     {
         // [crispy] preserving the angle by halfing the distance in both directions
-        x = x_viewx / 2 + viewx;
-        y = y_viewy / 2 + viewy;
+        x_viewx /= 2;
+        y_viewy /= 2;
     }
 
-    return R_PointToAngleSlope(x, y, SlopeDivCrispy);
+    // [PN] Pass the view-relative vector so the view is subtracted only once.
+    return R_PointToAngleRelative((fixed_t)x_viewx, (fixed_t)y_viewy,
+                                  SlopeDivCrispy);
 }
 
 angle_t R_PointToAngle2 (fixed_t x1, fixed_t y1, fixed_t x2, fixed_t y2)
@@ -406,6 +421,30 @@ static void R_InitTextureMapping (void)
 //  because the scalelight table changes with view size.
 // -----------------------------------------------------------------------------
 
+// [PN] Parallel fill of the zlight[] rows: every light level is independent.
+static void R_InitZLightRange (void *userdata, int start, int end)
+{
+    const int *const scale_table = (const int *)userdata;
+
+    for (int i = start; i < end; i++)
+    {
+        const int start_map = ((LIGHTLEVELS - LIGHTBRIGHT - i) << 1) * NUMCOLORMAPS / LIGHTLEVELS;
+
+        for (int j = 0; j < MAXLIGHTZ; j++)
+        {
+            const int scale = scale_table[j];
+            int level = start_map - (scale >> 1);
+
+            if (level < 0)
+                level = 0;
+            else if (level >= NUMCOLORMAPS)
+                level = NUMCOLORMAPS - 1;
+
+            zlight[i][j] = colormaps + (level << 8);
+        }
+    }
+}
+
 void R_InitLightTables (void)
 {
     int i;
@@ -467,26 +506,13 @@ void R_InitLightTables (void)
             scale_table[j] = (FixedDiv(fracwidth, (j + 1) << LIGHTZSHIFT)) >> LIGHTSCALESHIFT;
     }
 
-    // Calculate the light levels to use for each level / distance combination.
     for (i = 0 ; i < LIGHTLEVELS ; i++)
     {
         scalelight[i] = malloc(MAXLIGHTSCALE * sizeof(**scalelight));
         zlight[i] = malloc(MAXLIGHTZ * sizeof(**zlight));
-        const int start_map = ((LIGHTLEVELS - LIGHTBRIGHT - i) << 1) * NUMCOLORMAPS / LIGHTLEVELS;
-
-        for (int j = 0; j < MAXLIGHTZ; j++)
-        {
-            const int scale = scale_table[j];
-            int level = start_map - (scale >> 1);
-    
-            if (level < 0)
-                level = 0;
-            else if (level >= NUMCOLORMAPS)
-                level = NUMCOLORMAPS - 1;
-    
-            zlight[i][j] = colormaps + (level << 8);
-        }
     }
+
+    I_ThreadsRunRange(LIGHTLEVELS, 8, R_InitZLightRange, scale_table);
 
     // [PN] Free after zlight[][] is built
     free(scale_table);
@@ -949,20 +975,184 @@ static void R_SetupFrame (player_t *const player)
 // R_RenderView
 // -----------------------------------------------------------------------------
 
-void R_RenderPlayerView (player_t *player)
+// -----------------------------------------------------------------------------
+// [PN] Column-slab render contexts.
+//
+// The view is split into vertical slabs; each slab runs the whole world pass
+// (BSP + planes + sprites/masks) on its own thread with thread-local render
+// state. Main renders slab 0, K-1 workers run in the existing I_Threads pool.
+// K=1 is a full-width serial slab used on small views and low thread counts.
+// -----------------------------------------------------------------------------
+
+extern int numtextures; // r_data.c
+
+static i_slabctx_t r_slabctx[I_SLAB_MAX];
+
+static const void *r_slab_key_sectors;
+static const void *r_slab_key_nodes;
+static int r_slab_key_numsectors, r_slab_key_numlines, r_slab_key_numnodes;
+static int r_slab_key_episode, r_slab_key_map, r_slab_key_leveltime;
+static int r_slab_key_fuzz;
+static boolean r_slab_key_set;
+static boolean r_slab_warmed;
+
+static boolean R_SlabKeyChanged (void)
 {
-    // [JN] Reset render counters.
-    memset(&IDRender, 0, sizeof(IDRender));
+    return !r_slab_key_set
+        || r_slab_key_sectors != sectors
+        || r_slab_key_nodes != nodes
+        || r_slab_key_numsectors != numsectors
+        || r_slab_key_numlines != numlines
+        || r_slab_key_numnodes != numnodes
+        || r_slab_key_episode != gameepisode
+        || r_slab_key_map != gamemap
+        || r_slab_key_fuzz != vis_improved_fuzz
+        || leveltime < r_slab_key_leveltime;
+}
 
-    // Start frame
-    R_SetupFrame(player);
+static void R_SlabStoreKey (void)
+{
+    r_slab_key_sectors = sectors;
+    r_slab_key_nodes = nodes;
+    r_slab_key_numsectors = numsectors;
+    r_slab_key_numlines = numlines;
+    r_slab_key_numnodes = numnodes;
+    r_slab_key_episode = gameepisode;
+    r_slab_key_map = gamemap;
+    r_slab_key_leveltime = leveltime;
+    r_slab_key_fuzz = vis_improved_fuzz;
+    r_slab_key_set = true;
+}
 
-    // [PN] Start recording this frame's draw commands.
-    I_ThreadsBegin(viewwidth);
+// Build every composite texture the level can show, on main, before slabs.
+static void R_SlabWarmTextures (void)
+{
+    byte *const hitlist = calloc((size_t)numtextures, 1);
 
-    // [JN] Fill view buffer with black color to prevent
-    // overbrighting from post-processing effects and 
-    // forcefully update status bar if any effect is active.
+    if (hitlist == NULL)
+    {
+        return;
+    }
+
+    #define R_SLAB_MARK_TEX(t) \
+        do { const int tex_ = (t); if ((unsigned)tex_ < (unsigned)numtextures) hitlist[tex_] = 1; } while (0)
+
+    for (int i = 0 ; i < numsides ; i++)
+    {
+        R_SLAB_MARK_TEX(sides[i].toptexture);
+        R_SLAB_MARK_TEX(sides[i].midtexture);
+        R_SLAB_MARK_TEX(sides[i].bottomtexture);
+    }
+
+    if (switchlist != NULL)
+    {
+        for (int i = 0; i < numswitches * 2; i++)
+        {
+            R_SLAB_MARK_TEX(switchlist[i]);
+        }
+    }
+
+    R_SLAB_MARK_TEX(skytexture);
+
+    if (have_remaster_sky)
+    {
+        R_SLAB_MARK_TEX(skytexture_r1);
+        R_SLAB_MARK_TEX(skytexture_r2);
+        R_SLAB_MARK_TEX(skytexture_r3);
+    }
+
+    #undef R_SLAB_MARK_TEX
+
+    P_MarkAnimatedTextureFrames(hitlist, numtextures);
+
+    for (int i = 0 ; i < numtextures ; i++)
+    {
+        if (hitlist[i])
+        {
+            R_GetColumn(i, 0);
+        }
+    }
+
+    free(hitlist);
+}
+
+static void R_SlabWarmLevel (void)
+{
+    R_BspResetLineCache();
+    R_SlabPinFlats();
+    R_SlabPinSprites();
+    R_SlabWarmTextures();
+    r_slab_warmed = true;
+}
+
+static boolean R_SlabPrepareLevel (void)
+{
+    if (R_SlabKeyChanged())
+    {
+        R_SlabStoreKey();
+        r_slab_warmed = false;
+    }
+
+    if (!r_slab_warmed)
+    {
+        R_SlabWarmLevel();
+    }
+
+    return true;
+}
+
+
+// [PN] Each slab renders its clipped slice in one BSP pass. Split-slab wall
+// scale and sprite clipping are anchored to the wall's screen-clipped edges,
+// the same in every slab, so adaptive load balancing cannot change them.
+
+static void R_SlabRenderOne (const int idx)
+{
+    const i_slabctx_t *const ctx = &r_slabctx[idx];
+    const uint64_t t0 = I_GetTimeUS();
+
+    r_slab_active = 1;
+    r_slab_start = ctx->startcol;
+    r_slab_end = ctx->endcol;
+
+    colfunc = basecolfunc;
+    dc_translation = NULL;
+    dc_brightmap = nobrightmap;
+    R_ResetSprunState();
+
+    R_ClearClipSegs();
+    R_ClearDrawSegs();
+    R_ClearPlanes();
+    R_ClearSprites();
+
+    // [PN] Each slab is a render context: restart fuzz from the shared tic seed.
+    R_SetFuzzPosDraw();
+
+    R_RenderBSPNode(numnodes - 1);
+    R_NearbySprites();
+    R_DrawPlanes();
+    R_DrawMasked();
+
+    r_slab_active = 0;
+    r_slabctx[idx].time_us += I_GetTimeUS() - t0;
+}
+
+static void R_SlabTask (void *userdata, const int start, const int end)
+{
+    (void)userdata;
+
+    for (int i = start ; i < end ; i++)
+    {
+        R_SlabRenderOne(i);
+    }
+}
+
+// [PN] Adaptive load balancing state (shared math in i_threads.c).
+static i_slabbalance_t r_slab_balance;
+
+static void R_SlabRenderFrame (const int k)
+{
+    r_slab_wall_edges = (k > 1);
     if (V_PProc_EffectsActive())
     {
         V_DrawFilledBox(viewwindowx, viewwindowy, scaledviewwidth, viewheight, 0);
@@ -970,56 +1160,83 @@ void R_RenderPlayerView (player_t *player)
     }
     else if (post_homshimmer)
     {
-        // [PN] CRL - Shimmering HOM effect.
         V_PProc_HomShimmer(viewwindowx, viewwindowy, scaledviewwidth, viewheight);
     }
 
-    // Clear buffers.
-    R_ClearClipSegs();
-    R_ClearDrawSegs();
-    R_ClearPlanes();
-    R_ClearSprites();
+    if (r_slab_balance.k != k || r_slab_balance.width != viewwidth
+    || r_slab_balance.bounds[0] != 0 || r_slab_balance.bounds[k] != viewwidth)
+    {
+        I_SlabBalanceInit(&r_slab_balance, viewwidth, k);
+    }
+
+    for (int i = 0 ; i < k ; i++)
+    {
+        r_slabctx[i].startcol = r_slab_balance.bounds[i];
+        r_slabctx[i].endcol = r_slab_balance.bounds[i + 1];
+        r_slabctx[i].time_us = 0;
+    }
+
+    NetUpdate();
+
+    if (!crl_freeze)
+    {
+        R_InterpolateTextureOffsets();
+    }
+
+    R_EnsureSectMobjs();
+    I_ThreadsRunRange(k, 1, R_SlabTask, NULL);
+    if (k > 1 && getenv("R_SLAB_NO_BALANCE") == NULL)
+        I_SlabBalanceNext(&r_slab_balance, r_slabctx);
+
+    NetUpdate();
+
+    R_SetFuzzPosDraw();
+
+    if (!viewangleoffset)
+    {
+        R_DrawPlayerSprites();
+    }
+
+    NetUpdate();
+
+    V_PProc_PlayerView();
+}
+
+void R_RenderPlayerView (player_t *player)
+{
+    // [JN] Reset render counters.
+    memset(&IDRender, 0, sizeof(IDRender));
+
+    // Start frame
+    R_SetupFrame(player);
+    r_slab_active = 0;
 
     if (automapactive && !automap_overlay)
     {
-        // [PN] Only mark newly seen lines as mapped; the walls drawn by the
-        // BSP pass would be wiped by the automap clear anyway.
+        // [PN] Only mark newly seen lines as mapped; the automap itself is 2D.
+        if (V_PProc_EffectsActive())
+        {
+            V_DrawFilledBox(viewwindowx, viewwindowy, scaledviewwidth, viewheight, 0);
+            st_fullupdate = true;
+        }
+        else if (post_homshimmer)
+        {
+            // [PN] CRL - Shimmering HOM effect.
+            V_PProc_HomShimmer(viewwindowx, viewwindowy, scaledviewwidth, viewheight);
+        }
+
+        R_ClearClipSegs();
+        R_ClearDrawSegs();
+        R_ClearPlanes();
+        R_ClearSprites();
+
         R_RenderBSPNode(numnodes - 1);
         return;
     }
 
-    // check for new console commands.
-    NetUpdate();
-
-    // [crispy] smooth texture scrolling
-    if (!crl_freeze)
-    {
-        R_InterpolateTextureOffsets(); // [crispy] Smooth texture scrolling
-    }
-
-    // The head node is the last node output.
-    R_RenderBSPNode(numnodes - 1);
-    R_NearbySprites();
-
-    // Check for new console commands.
-    NetUpdate();
-
-    R_DrawPlanes();
-
-    // [PN] Fill in the columns and spans recorded by the passes above.
-    R_DrawQueued();
-
-    // Check for new console commands.
-    NetUpdate();
-
-    // [crispy] draw fuzz effect independent of rendering frame rate
-    R_SetFuzzPosDraw();
-
-    R_DrawMasked();
-
-    // Check for new console commands.
-    NetUpdate();
-
-    // [JN] Apply post-processing effects.
-    V_PProc_PlayerView();
+    // [PN] One 3D renderer: split slab when profitable, otherwise one
+    // full-width serial slab.
+    R_SlabPrepareLevel();
+    const int slab_k = I_SlabChooseK(viewwidth);
+    R_SlabRenderFrame(slab_k);
 }

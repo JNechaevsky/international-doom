@@ -34,6 +34,14 @@ extern byte *dp_translation;
 extern pixel_t *pal_color;
 extern boolean cleanshot_pending;
 
+// [PN] Cached overlay hooks: v_patch_record_hook intercepts V_DrawPatch calls,
+// v_patch_span_hook sees each opaque span written; v_palette_epoch bumps on pal rebuild.
+typedef void (*v_patch_record_t) (int x, int y, patch_t *patch);
+typedef void (*v_patch_span_t) (pixel_t *dest, int count);
+extern v_patch_record_t v_patch_record_hook;
+extern v_patch_span_t v_patch_span_hook;
+extern int v_palette_epoch;
+
 extern void V_CopyRect(int srcx, int srcy, pixel_t *source, int width, int height, int destx, int desty);
 extern void V_DrawPatch(int x, int y, patch_t *patch);
 extern void V_DrawShadowedPatch(int x, int y, patch_t *patch);

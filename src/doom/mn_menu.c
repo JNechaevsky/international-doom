@@ -588,7 +588,6 @@ static void M_ID_ShowENDOOM (int choice);
 
 static void M_Draw_ID_Video_2 (void);
 static void M_ID_ShimmeringHOM (int choice);
-static void M_ID_SuperSmoothing (int choice);
 static void M_ID_OverbrightGlow (int choice);
 static void M_ID_SoftBloom (int choice);
 static void M_ID_AnalogRGBDrift (int choice);
@@ -1634,7 +1633,6 @@ static void M_ID_ShowENDOOM (int choice)
 static menuitem_t ID_Menu_Video_2[]=
 {
     { M_MUL1, "SHIMMERING HOM EFFECT",  M_ID_ShimmeringHOM,     's' },
-    { M_MUL1, "SUPERSAMPLED SMOOTHING", M_ID_SuperSmoothing,    's' },
     { M_MUL2, "OVERBRIGHT GLOW",        M_ID_OverbrightGlow,    't' },
     { M_MUL2, "SOFT BLOOM",             M_ID_SoftBloom,         's' },
     { M_MUL1, "ANALOG RGB DRIFT",       M_ID_AnalogRGBDrift,    'a' },
@@ -1642,6 +1640,7 @@ static menuitem_t ID_Menu_Video_2[]=
     { M_MUL1, "SCREEN VIGNETTE",        M_ID_ScreenVignette,    's' },
     { M_MUL1, "FILM GRAIN",             M_ID_FilmGrain,         'f' },
     { M_MUL1, "MOTION BLUR",            M_ID_MotionBlur,        'm' },
+    { M_SKIP, "", 0, '\0' },
     { M_SKIP, "", 0, '\0' },
     { M_SKIP, "", 0, '\0' },
     { M_SKIP, "", 0, '\0' },
@@ -1665,7 +1664,6 @@ static menu_t ID_Def_Video_2 =
 static void M_Draw_ID_Video_2 (void)
 {
     char str[32];
-    const char *sample_factors[] = { "OFF", "1x", "2x", "3x", "4x", "5x", "6x" };
 
     M_WriteTextCentered(9, "POST-PROCESSING EFFECTS", cr[CR_YELLOW]);
 
@@ -1679,51 +1677,45 @@ static void M_Draw_ID_Video_2 (void)
                             post_homshimmer ? cr[CR_GREEN_BRIGHT] : cr[CR_RED_BRIGHT],
                                 LINE_ALPHA(0));
 
-    // Supersampled smoothing
-    sprintf(str, "%s", sample_factors[post_supersample]);
-    M_WriteTextGlow(M_ItemRightAlign(str), 27, str,
-                        post_supersample ? cr[CR_GREEN] : cr[CR_DARKRED],
-                            post_supersample ? cr[CR_GREEN_BRIGHT] : cr[CR_RED_BRIGHT],
-                                LINE_ALPHA(1));
 
     // Overbright glow
     sprintf(str, post_overglow ? "ON" : "OFF");
-    M_WriteTextGlow(M_ItemRightAlign(str), 36, str,
+    M_WriteTextGlow(M_ItemRightAlign(str), 27, str,
                         post_overglow ? cr[CR_GREEN] : cr[CR_DARKRED],
                             post_overglow ? cr[CR_GREEN_BRIGHT] : cr[CR_RED_BRIGHT],
-                                LINE_ALPHA(2));
+                                LINE_ALPHA(1));
 
     // Soft bloom
     sprintf(str, post_bloom ? "ON" : "OFF");
-    M_WriteTextGlow(M_ItemRightAlign(str), 45, str,
+    M_WriteTextGlow(M_ItemRightAlign(str), 36, str,
                         post_bloom ? cr[CR_GREEN] : cr[CR_DARKRED],
                             post_bloom ? cr[CR_GREEN_BRIGHT] : cr[CR_RED_BRIGHT],
-                                LINE_ALPHA(3));
+                                LINE_ALPHA(2));
 
     // Analog RGB drift
     sprintf(str, post_rgbdrift == 1 ? "SUBTLE" :
                  post_rgbdrift == 2 ? "STRONG" : "OFF");
-    M_WriteTextGlow(M_ItemRightAlign(str), 54, str, 
+    M_WriteTextGlow(M_ItemRightAlign(str), 45, str,
                         post_rgbdrift ? cr[CR_GREEN] : cr[CR_DARKRED],
                             post_rgbdrift ? cr[CR_GREEN_BRIGHT] : cr[CR_RED_BRIGHT],
-                                LINE_ALPHA(4));
+                                LINE_ALPHA(3));
 
     // VHS line distortion
     sprintf(str, post_vhsdist ? "ON" : "OFF");
-    M_WriteTextGlow(M_ItemRightAlign(str), 63, str,
+    M_WriteTextGlow(M_ItemRightAlign(str), 54, str,
                         post_vhsdist ? cr[CR_GREEN] : cr[CR_DARKRED],
                             post_vhsdist ? cr[CR_GREEN_BRIGHT] : cr[CR_RED_BRIGHT],
-                                LINE_ALPHA(5));
+                                LINE_ALPHA(4));
 
     // Screen vignette
     sprintf(str, post_vignette == 1 ? "SUBTLE" :
                  post_vignette == 2 ? "SOFT"   : 
                  post_vignette == 3 ? "STRONG" : 
                  post_vignette == 4 ? "DARK"   : "OFF");
-    M_WriteTextGlow(M_ItemRightAlign(str), 72, str, 
+    M_WriteTextGlow(M_ItemRightAlign(str), 63, str,
                         post_vignette ? cr[CR_GREEN] : cr[CR_DARKRED],
                             post_vignette ? cr[CR_GREEN_BRIGHT] : cr[CR_RED_BRIGHT],
-                                LINE_ALPHA(6));
+                                LINE_ALPHA(5));
 
     // Film grain
     sprintf(str, post_filmgrain == 1 ? "SOFT"      :
@@ -1731,10 +1723,10 @@ static void M_Draw_ID_Video_2 (void)
                  post_filmgrain == 3 ? "MEDIUM"    : 
                  post_filmgrain == 4 ? "HEAVY"     : 
                  post_filmgrain == 5 ? "NIGHTMARE" : "OFF");
-    M_WriteTextGlow(M_ItemRightAlign(str), 81, str, 
+    M_WriteTextGlow(M_ItemRightAlign(str), 72, str,
                         post_filmgrain ? cr[CR_GREEN] : cr[CR_DARKRED],
                             post_filmgrain ? cr[CR_GREEN_BRIGHT] : cr[CR_RED_BRIGHT],
-                                LINE_ALPHA(7));
+                                LINE_ALPHA(6));
 
     // Motion blur
     sprintf(str, post_motionblur == 1 ? "SOFT"      :
@@ -1742,10 +1734,10 @@ static void M_Draw_ID_Video_2 (void)
                  post_motionblur == 3 ? "MEDIUM"    : 
                  post_motionblur == 4 ? "HEAVY"     : 
                  post_motionblur == 5 ? "NIGHTMARE" : "OFF");
-    M_WriteTextGlow(M_ItemRightAlign(str), 90, str,
+    M_WriteTextGlow(M_ItemRightAlign(str), 81, str,
                         post_motionblur ? cr[CR_GREEN] : cr[CR_DARKRED],
                             post_motionblur ? cr[CR_GREEN_BRIGHT] : cr[CR_RED_BRIGHT],
-                                LINE_ALPHA(8));
+                                LINE_ALPHA(7));
 
     // < Scroll pages >
     M_DrawScrollPages(ID_MENU_LEFTOFFSET - 16, 153, 15, "2/2");
@@ -1757,11 +1749,6 @@ static void M_ID_ShimmeringHOM (int choice)
         return;
 
     post_homshimmer ^= 1;
-}
-
-static void M_ID_SuperSmoothing (int choice)
-{
-    post_supersample = M_INT_Slider(post_supersample, 0, 6, choice, false);
 }
 
 static void M_ID_OverbrightGlow (int choice)
@@ -6037,7 +6024,6 @@ static void M_ID_ApplyResetHook (void)
     vid_endoom = 0;
     // Post-processing effects
     post_homshimmer = 0;
-    post_supersample = 0;
     post_overglow = 0;
     post_bloom = 0;
     post_rgbdrift = 0;

@@ -9317,12 +9317,7 @@ mobjinfo_t mobjinfo[NUMMOBJTYPES] = {
      8,                         // damage
      SFX_NONE,                  // activesound
      MF_MISSILE | MF_NOBLOCKMAP | MF_NOGRAVITY | MF_DROPOFF    // flags
-// #ifndef CRISPY_TRUECOLOR
-//      | MF_EXTRATRANS,           // [JN] Extra translucency (Quietus big green smoke)
-// #else
-     ,                          // [JN] Too expensive in TrueColor...
-// #endif
-
+     | MF_EXTRATRANS,           // [JN] Extra translucency (Quietus big green smoke)
      MF2_NOTELEPORT | MF2_IMPACT | MF2_PCROSS   // flags2
      },
 
@@ -9349,12 +9344,8 @@ mobjinfo_t mobjinfo[NUMMOBJTYPES] = {
      100,                       // mass
      0,                         // damage
      SFX_NONE,                  // activesound
-     MF_NOBLOCKMAP | MF_NOGRAVITY
-// #ifndef CRISPY_TRUECOLOR
-//      | MF_SHADOW,  // flags
-// #else
-     ,                          // [JN] Too expensive in TrueColor...
-// #endif
+     MF_NOBLOCKMAP | MF_NOGRAVITY    // flags
+     | MF_SHADOW,               // [JN] Extra translucency (Quietus small green smoke)
      0                          // flags2
      },
 
