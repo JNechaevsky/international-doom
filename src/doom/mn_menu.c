@@ -9241,8 +9241,9 @@ void M_Drawer (void)
 	return;
     }
 
-    // [PN] Update menu mouse position every frame, not only at tic rate.
-    if (vid_uncapped_fps && !numInputEnter)
+    // [JN] Call the menu control routine for mouse input.
+    // [PN] Not while typing: the selection must stay on the edited item.
+    if (!numInputEnter)
     {
         I_PollMenuMouse();
         M_ID_MenuMouseControl();
@@ -9335,14 +9336,7 @@ void M_Ticker (void)
     {
         return;
     }
-    
-    // [JN] Call the menu control routine for mouse input.
-    // [PN] Not while typing: the selection must stay on the edited item.
-    if (!numInputEnter)
-    {
-        M_ID_MenuMouseControl();
-    }
-    
+
     if (--skullAnimCounter <= 0)
     {
         whichSkull ^= 1;
