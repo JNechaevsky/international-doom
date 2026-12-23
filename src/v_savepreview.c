@@ -1,5 +1,5 @@
 //
-// Copyright(C) 2026 Polina "Aura" N.
+// Copyright(C) 2026-2027 Polina "Aura" N.
 //
 // This program is free software; you can redistribute it and/or
 // modify it under the terms of the GNU General Public License
