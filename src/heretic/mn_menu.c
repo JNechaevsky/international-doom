@@ -6885,6 +6885,9 @@ inline static void M_ID_HandleSliderMouseControl (int x, int y, int width, void 
     if (!menu_mouse_allow_click)
         return;
 
+    if (CurrentItPos < 0 || CurrentItPos >= CurrentMenu->itemCount)
+        return;
+
     // Adjust slider boundaries to account for screen resolution and widescreen offset
     const int adj_x = (x + WIDESCREENDELTA) * vid_resolution;
     const int adj_y = y * vid_resolution;
@@ -7050,6 +7053,14 @@ void MN_Drawer(void)
             MN_DrawInfo();
             return;
         }
+
+        // [PN] Update menu mouse position every frame, not only at tic rate.
+        if (vid_uncapped_fps && !numInputEnter)
+        {
+            I_PollMenuMouse();
+            M_ID_MenuMouseControl();
+        }
+
         if (CurrentMenu->drawFunc != NULL)
         {
             CurrentMenu->drawFunc();

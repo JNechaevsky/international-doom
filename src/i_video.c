@@ -3376,6 +3376,13 @@ void I_StartTic(void)
     }
 }
 
+// [PN] Poll SDL events while a menu is active so menu mouse control can
+// update every rendered frame instead of only at tic rate.
+void I_PollMenuMouse(void)
+{
+    I_GetEvent();
+}
+
 void I_UpdateFracTic(void) // [crispy]
 {
     // [AM] Figure out how far into the current tic we're in as a fixed_t.

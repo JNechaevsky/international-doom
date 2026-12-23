@@ -156,6 +156,7 @@ void I_StartTic (void);
 
 void I_UpdateFracTic (void); // [crispy]
 void I_StartDisplay (void); // [crispy]
+void I_PollMenuMouse (void); // [PN]
 int I_GetDisplayRefreshRate (void); // [PN]
 
 

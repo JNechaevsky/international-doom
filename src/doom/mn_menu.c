@@ -9110,6 +9110,9 @@ inline static void M_ID_HandleSliderMouseControl (int x, int y, int width, void 
     if (!menu_mouse_allow_click)
         return;
 
+    if (itemOn < 0 || itemOn >= currentMenu->numitems)
+        return;
+
     // Adjust slider boundaries to account for screen resolution and widescreen offset
     const int adj_x = (x + WIDESCREENDELTA) * vid_resolution;
     const int adj_y = y * vid_resolution;
@@ -9236,6 +9239,13 @@ void M_Drawer (void)
     {
 	menu_mouse_allow = false;  // [JN] Disallow cursor if menu is not active.
 	return;
+    }
+
+    // [PN] Update menu mouse position every frame, not only at tic rate.
+    if (vid_uncapped_fps && !numInputEnter)
+    {
+        I_PollMenuMouse();
+        M_ID_MenuMouseControl();
     }
 
     if (currentMenu->routine)
