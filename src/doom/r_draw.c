@@ -277,12 +277,21 @@ static const int fuzzoffset[FUZZTABLE] =
     FUZZOFF,FUZZOFF,-FUZZOFF,FUZZOFF,FUZZOFF,-FUZZOFF,FUZZOFF 
 }; 
 
-static int fuzzpos = 0; 
+// [PN] Per-context fuzz position: each slab starts from the shared tic seed.
+static R_TLS int fuzzpos = 0;
 
 // [crispy] draw fuzz effect independent of rendering frame rate
 static int fuzzpos_tic;
 void R_SetFuzzPosTic (void)
 {
+	if (I_ThreadsNumThreads() > 1)
+	{
+		// [PN] Woof-style: one shared seed step per tic, independent of how
+		// many columns any slab consumed; all slabs animate in lockstep.
+		fuzzpos_tic = (fuzzpos_tic + 1) % FUZZTABLE;
+		return;
+	}
+
 	// [crispy] prevent the animation from remaining static
 	if (fuzzpos == fuzzpos_tic)
 	{
@@ -343,6 +352,18 @@ static inline pixel_t I_BlendFuzz(pixel_t bg, int amount,
     }
 }
 
+// [PN] Improved-fuzz wrap jitter. In a slab we must not touch the shared
+// gameplay/visual RNG from workers; use a deterministic per-column phase instead.
+static inline int R_FuzzWrapPos (const int x)
+{
+    if (I_ThreadsNumThreads() > 1)
+    {
+        return (x * 37 + fuzzpos_tic * 17) % 49;
+    }
+
+    return ID_Random() % 49;
+}
+
 // -----------------------------------------------------------------------------
 // R_DrawFuzzColumn
 // Framebuffer postprocessing.
@@ -358,7 +379,7 @@ static inline pixel_t I_BlendFuzz(pixel_t bg, int amount,
 // with optional jitter, hot pointers kept in registers.
 // -----------------------------------------------------------------------------
 
-void R_DrawFuzzColumn(void)
+static void R_DrawFuzzColumnState (int *const fuzzpos_state)
 {
     // Bottom-row cutoff
     const boolean cutoff = (dc_yh == viewheight - 1); // [crispy]
@@ -374,7 +395,7 @@ void R_DrawFuzzColumn(void)
 
     // Local pointers to improve memory access
     const int *restrict const fuzzoffsetbase = fuzzoffset;
-    int local_fuzzpos = fuzzpos;
+    int local_fuzzpos = *fuzzpos_state;
     const int sh = SCREENHEIGHT;
     const pixel_t *restrict const vbuf_start = I_VideoBuffer;
     const pixel_t *restrict const vbuf_end = I_VideoBuffer + SCREENAREA;
@@ -392,14 +413,21 @@ void R_DrawFuzzColumn(void)
     // [JN] vis_improved_fuzz == 4 is "unscaled", skip this block
     if (block > 1 && vis_improved_fuzz < 4)
     {
-        // Draw only from leading column of each block
-        if (dc_x % block)
+        // [PN] Slabs restart the block grid at their left edge so a fuzz block
+        // can never straddle two workers' x ranges.
+        const int grid_origin = r_slab_active ? r_slab_start : 0;
+        if ((dc_x - grid_origin) % block)
             return;
 
-        // Horizontal block width, clamped by viewport boundary
+        // Horizontal block width, clamped by the viewport or slab boundary
         const int x_in_view = flipviewwidth[dc_x];
         int fuzzblockwidth = scaledviewwidth - x_in_view;
         if (fuzzblockwidth > block) fuzzblockwidth = block;
+        if (r_slab_active)
+        {
+            const int slab_remain = r_slab_end - dc_x;
+            if (fuzzblockwidth > slab_remain) fuzzblockwidth = slab_remain;
+        }
         if (fuzzblockwidth <= 0) return;
 
         // Lines to align with vertical block grid
@@ -439,7 +467,7 @@ void R_DrawFuzzColumn(void)
             {
                 local_fuzzpos = 0;
                 if (improved_fuzz)
-                    local_fuzzpos = ID_Random() % 49;
+                    local_fuzzpos = R_FuzzWrapPos(dc_x);
             }
 
             grid_lines = block;
@@ -454,7 +482,7 @@ void R_DrawFuzzColumn(void)
                 dest[j * sh] = blended;
         }
 
-        fuzzpos = local_fuzzpos;
+        *fuzzpos_state = local_fuzzpos;
         return;
     }
 
@@ -475,7 +503,7 @@ void R_DrawFuzzColumn(void)
         {
             local_fuzzpos = 0;
             if (improved_fuzz)
-                local_fuzzpos = ID_Random() % 49;
+                local_fuzzpos = R_FuzzWrapPos(dc_x);
         }
 
         dest++;
@@ -488,9 +516,13 @@ void R_DrawFuzzColumn(void)
         *dest = I_BlendFuzz(dest[fuzz_offset], fuzzalpha, truecolor_blend, invul_colormap);
     }
 
-    fuzzpos = local_fuzzpos;
+    *fuzzpos_state = local_fuzzpos;
 }
 
+void R_DrawFuzzColumn (void)
+{
+    R_DrawFuzzColumnState(&fuzzpos);
+}
 
 // -----------------------------------------------------------------------------
 // R_DrawFuzzColumnLow
@@ -544,11 +576,15 @@ void R_DrawFuzzColumnLow(void)
     // [JN] vis_improved_fuzz == 4 is "unscaled", skip this block
     if (block > 1 && vis_improved_fuzz < 4)
     {
+        // [PN] Slabs restart the block grid at their left edge; low detail
+        // works in physical x (dc_x << 1) and must clamp to the slab end too.
+        const int grid_origin = r_slab_active ? (r_slab_start << 1) : 0;
+
         // Choose block anchor among the two physical columns (x or x+1)
         int anchorShift = -1;
-        if ((x % block) == 0)
+        if (((x - grid_origin) % block) == 0)
             anchorShift = 0;
-        else if (((x + 1) % block) == 0)
+        else if (((x + 1 - grid_origin) % block) == 0)
             anchorShift = 1;
 
         if (anchorShift < 0)
@@ -560,10 +596,15 @@ void R_DrawFuzzColumnLow(void)
         pixel_t *restrict draw =
             ylookup[dc_yl] + columnofs[flipviewwidth[x_anchor]];
 
-        // Horizontal block width, clamped to the right edge of the viewport
+        // Horizontal block width, clamped by the viewport or slab boundary
         const int x_in_view = flipviewwidth[x_anchor];
         int fuzzblockwidth = scaledviewwidth - x_in_view;
         if (fuzzblockwidth > block) fuzzblockwidth = block;
+        if (r_slab_active)
+        {
+            const int slab_remain = (r_slab_end << 1) - x_anchor;
+            if (fuzzblockwidth > slab_remain) fuzzblockwidth = slab_remain;
+        }
         if (fuzzblockwidth <= 0) return;
 
         // Lines to align with vertical block grid
@@ -605,7 +646,7 @@ void R_DrawFuzzColumnLow(void)
             {
                 local_fuzzpos = 0;
                 if (improved_fuzz)
-                    local_fuzzpos = ID_Random() % 49;
+                    local_fuzzpos = R_FuzzWrapPos(dc_x);
             }
 
             grid_lines = block;
@@ -647,7 +688,7 @@ void R_DrawFuzzColumnLow(void)
         {
             local_fuzzpos = 0;
             if (improved_fuzz)
-                local_fuzzpos = ID_Random() % 49;
+                local_fuzzpos = R_FuzzWrapPos(dc_x);
         }
 
         dest++;
@@ -707,14 +748,21 @@ void R_DrawFuzzBWColumn(void)
     // --- Blocky mode for hi-res: rectangles aligned to the block grid ---
     if (block > 1)
     {
-        // Draw only from the leading column of each block
-        if ((dc_x % block) != 0)
+        // [PN] Slabs restart the block grid at their left edge so a fuzz block
+        // can never straddle two workers' x ranges.
+        const int grid_origin = r_slab_active ? r_slab_start : 0;
+        if ((dc_x - grid_origin) % block)
             return;
 
-        // Horizontal block width, clamped to the right edge of the viewport
+        // Horizontal block width, clamped by the viewport or slab boundary
         const int x_in_view = flipviewwidth[dc_x];
         int fuzzblockwidth = scaledviewwidth - x_in_view;
         if (fuzzblockwidth > block) fuzzblockwidth = block;
+        if (r_slab_active)
+        {
+            const int slab_remain = r_slab_end - dc_x;
+            if (fuzzblockwidth > slab_remain) fuzzblockwidth = slab_remain;
+        }
         if (fuzzblockwidth <= 0) return;
 
         // Lines to align with vertical block grid
@@ -849,11 +897,15 @@ void R_DrawFuzzBWColumnLow(void)
     // --- Blocky mode for hi-res: rectangles aligned to the block grid ---
     if (block > 1)
     {
+        // [PN] Slabs restart the block grid at their left edge; low detail
+        // works in physical x (dc_x << 1) and must clamp to the slab end too.
+        const int grid_origin = r_slab_active ? (r_slab_start << 1) : 0;
+
         // Pick the block anchor among the two physical columns (x or x+1)
         int anchorShift = -1;
-        if ((x % block) == 0)
+        if (((x - grid_origin) % block) == 0)
             anchorShift = 0;
-        else if (((x + 1) % block) == 0)
+        else if (((x + 1 - grid_origin) % block) == 0)
             anchorShift = 1;
 
         if (anchorShift < 0)
@@ -865,10 +917,15 @@ void R_DrawFuzzBWColumnLow(void)
         pixel_t *restrict draw =
             ylookup[dc_yl] + columnofs[flipviewwidth[x_anchor]];
 
-        // Horizontal block width, clamped to the right edge of the viewport
+        // Horizontal block width, clamped by the viewport or slab boundary
         const int x_in_view = flipviewwidth[x_anchor];
         int fuzzblockwidth = scaledviewwidth - x_in_view;
         if (fuzzblockwidth > block) fuzzblockwidth = block;
+        if (r_slab_active)
+        {
+            const int slab_remain = (r_slab_end << 1) - x_anchor;
+            if (fuzzblockwidth > slab_remain) fuzzblockwidth = slab_remain;
+        }
         if (fuzzblockwidth <= 0) return;
 
         // Lines to align with the vertical block grid
@@ -1358,6 +1415,16 @@ void R_InitBuffer(int width, int height)
     }
 }
 
+// [PN] R_UpdateViewBuffer: refresh column row pointers; ylookup[] embeds I_VideoBuffer.
+
+void R_UpdateViewBuffer (void)
+{
+    for (int i = 0; i < viewheight; i++)
+    {
+        ylookup[i] = I_VideoBuffer + (i + viewwindowy);
+    }
+}
+
 // -----------------------------------------------------------------------------
 // R_FillBackScreen
 // Fills the back screen with a pattern for variable screen sizes.
@@ -1489,102 +1556,11 @@ void R_DrawViewBorder (void)
 }
 
 // -----------------------------------------------------------------------------
-// Threaded rasterization
-// [PN] The wall, sky and plane passes call these instead of the column and span
-// drawers. Everything the drawers need is captured here, the actual pixels
-// are filled by R_DrawQueued(), in parallel when Render Threads is set.
+// Slab rasterization
+// [PN] Wall and sky columns call R_QueueColumn(); slab contexts draw them inline.
 // -----------------------------------------------------------------------------
 
 void R_QueueColumn (void)
 {
-    i_drawcmd_t cmd;
-
-    cmd.func = colfunc;
-    cmd.kind = I_DRAW_COLUMN;
-    cmd.x1 = dc_x;
-    cmd.x2 = dc_yh;
-    cmd.y = dc_yl;
-    cmd.source = dc_source;
-    cmd.colormap0 = dc_colormap[0];
-    cmd.colormap1 = dc_colormap[1];
-    cmd.brightmap = dc_brightmap;
-    cmd.translation = dc_translation;
-    cmd.iscale = dc_iscale;
-    cmd.texturemid = dc_texturemid;
-    cmd.texheight = dc_texheight;
-    cmd.xfrac = cmd.yfrac = cmd.xstep = cmd.ystep = 0;
-
-    I_ThreadsAddColumn(&cmd);
-}
-
-void R_QueueSpan (void)
-{
-    i_drawcmd_t cmd;
-
-    cmd.func = spanfunc;
-    cmd.kind = I_DRAW_SPAN;
-    cmd.x1 = ds_x1;
-    cmd.x2 = ds_x2;
-    cmd.y = ds_y;
-    cmd.source = ds_source;
-    cmd.colormap0 = ds_colormap[0];
-    cmd.colormap1 = ds_colormap[1];
-    cmd.brightmap = ds_brightmap;
-    cmd.translation = NULL;
-    cmd.iscale = cmd.texturemid = 0;
-    cmd.texheight = 0;
-    cmd.xfrac = ds_xfrac;
-    cmd.yfrac = ds_yfrac;
-    cmd.xstep = ds_xstep;
-    cmd.ystep = ds_ystep;
-
-    I_ThreadsAddSpan(&cmd);
-}
-
-// -----------------------------------------------------------------------------
-// R_ApplyQueued
-//  [PN] Runs one recorded command in the current thread.
-// -----------------------------------------------------------------------------
-
-static void R_ApplyQueued (const i_drawcmd_t *const cmd, const int x1, const int x2)
-{
-    if (cmd->kind == I_DRAW_COLUMN)
-    {
-        dc_x = cmd->x1;
-        dc_yl = cmd->y;
-        dc_yh = cmd->x2;
-        dc_source = cmd->source;
-        dc_colormap[0] = (lighttable_t *)cmd->colormap0;
-        dc_colormap[1] = (lighttable_t *)cmd->colormap1;
-        dc_brightmap = cmd->brightmap;
-        dc_translation = cmd->translation;
-        dc_iscale = cmd->iscale;
-        dc_texturemid = cmd->texturemid;
-        dc_texheight = cmd->texheight;
-
-        cmd->func();
-    }
-    else
-    {
-        const int dx = x1 - cmd->x1;
-
-        ds_x1 = x1;
-        ds_x2 = x2;
-        ds_y = cmd->y;
-        ds_source = cmd->source;
-        ds_colormap[0] = (lighttable_t *)cmd->colormap0;
-        ds_colormap[1] = (lighttable_t *)cmd->colormap1;
-        ds_brightmap = cmd->brightmap;
-        ds_xstep = cmd->xstep;
-        ds_ystep = cmd->ystep;
-        ds_xfrac = cmd->xfrac + (fixed_t)((int64_t)dx * cmd->xstep);
-        ds_yfrac = cmd->yfrac + (fixed_t)((int64_t)dx * cmd->ystep);
-
-        cmd->func();
-    }
-}
-
-void R_DrawQueued (void)
-{
-    I_ThreadsReplay(R_ApplyQueued);
+    colfunc();
 }

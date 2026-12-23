@@ -23,21 +23,21 @@
 #include "id_vars.h"
 
 
-seg_t     *curline;
-side_t    *sidedef;
-line_t    *linedef;
-sector_t  *frontsector;
-sector_t  *backsector;
+R_TLS seg_t     *curline;
+R_TLS side_t    *sidedef;
+R_TLS line_t    *linedef;
+R_TLS sector_t  *frontsector;
+R_TLS sector_t  *backsector;
 
 // [JN] killough: New code which removes 2s linedef limit
-drawseg_t *drawsegs;
-drawseg_t *ds_p;
-unsigned   maxdrawsegs;
+R_TLS drawseg_t *drawsegs;
+R_TLS drawseg_t *ds_p;
+R_TLS unsigned   maxdrawsegs;
 
 // [JN] CPhipps - 
 // Instead of clipsegs, let's try using an array with one entry for each column, 
 // indicating whether it's blocked by a solid wall yet or not.
-byte solidcol[MAXWIDTH];
+R_TLS byte *solidcol;
 
 
 // -----------------------------------------------------------------------------
@@ -60,6 +60,7 @@ void R_ClearDrawSegs (void)
 static void R_ClipWallSegment (int first, const int last, const boolean solid)
 {
     const byte *p;
+    const int wallfirst = first, walllast = last;
 
     while (first < last)
     {
@@ -84,7 +85,7 @@ static void R_ClipWallSegment (int first, const int last, const boolean solid)
                 to = p - solidcol;
             }
 
-            R_StoreWallRange(first, to-1);
+            R_StoreWallRange(first, to-1, wallfirst, walllast-1);
 
             if (solid)
             {
@@ -99,9 +100,9 @@ static void R_ClipWallSegment (int first, const int last, const boolean solid)
 // R_RecalcLineFlags
 // -----------------------------------------------------------------------------
 
-static void R_RecalcLineFlags (line_t *line_def)
+static byte R_ComputeLineFlags (line_t *line_def)
 {
-    line_def->r_validcount = gametic;
+    byte flags;
 
     // First decide if the line is closed, normal, or invisible */
     if (!(line_def->flags & ML_TWOSIDED)
@@ -121,7 +122,7 @@ static void R_RecalcLineFlags (line_t *line_def)
     // properly render skies (consider door "open" if both ceilings are sky):
     && (backsector->ceilingpic !=skyflatnum || frontsector->ceilingpic!=skyflatnum)))
     {
-        line_def->r_flags = RF_CLOSED;
+        flags = RF_CLOSED;
     }
     else
     {
@@ -138,19 +139,18 @@ static void R_RecalcLineFlags (line_t *line_def)
         || backsector->lightlevel != frontsector->lightlevel
         || backsector->lightbank != frontsector->lightbank)
         {
-            line_def->r_flags = 0;
-            return;
+            return 0;
         }
         else
         {
-            line_def->r_flags = RF_IGNORE;
+            flags = RF_IGNORE;
         }
     }
 
     // cph - I'm too lazy to try and work with offsets in this
     if (curline->sidedef->rowoffset)
     {
-        return;
+        return flags;
     }
 
     // Now decide on texture tiling
@@ -162,14 +162,14 @@ static void R_RecalcLineFlags (line_t *line_def)
         if ((c = frontsector->interpceilingheight - backsector->interpceilingheight) > 0
         && (textureheight[texturetranslation[curline->sidedef->toptexture]] > c))
         {
-            line_def->r_flags |= RF_TOP_TILE;
+            flags |= RF_TOP_TILE;
         }
 
         // Does bottom texture need tiling
         if ((c = frontsector->interpfloorheight - backsector->interpfloorheight) > 0
         && (textureheight[texturetranslation[curline->sidedef->bottomtexture]] > c))
         {
-            line_def->r_flags |= RF_BOT_TILE;
+            flags |= RF_BOT_TILE;
         }
     }
     else
@@ -180,9 +180,66 @@ static void R_RecalcLineFlags (line_t *line_def)
         if ((c = frontsector->interpceilingheight - frontsector->interpfloorheight) > 0
         && (textureheight[texturetranslation[curline->sidedef->midtexture]] > c))
         {
-            line_def->r_flags |= RF_MID_TILE;
+            flags |= RF_MID_TILE;
         }
     }
+
+    return flags;
+}
+
+static void R_RecalcLineFlags (line_t *line_def)
+{
+    line_def->r_validcount = gametic;
+    line_def->r_flags = R_ComputeLineFlags(line_def);
+}
+
+// [PN] Slab contexts cache line flags per thread: line_t fields are shared.
+static R_TLS byte *r_line_flags;
+static R_TLS int  *r_line_valid;
+static R_TLS int   r_line_cap;
+static R_TLS int   r_line_gen;
+static int         r_line_gen_global = 1;
+
+void R_BspResetLineCache (void)
+{
+    r_line_gen_global++;
+}
+
+byte R_GetLineFlags (line_t *line_def)
+{
+    if (!r_slab_active)
+    {
+        if (line_def->r_validcount != gametic)
+        {
+            R_RecalcLineFlags(line_def);
+        }
+        return line_def->r_flags;
+    }
+
+    if (r_line_gen != r_line_gen_global || r_line_cap < numlines)
+    {
+        if (r_line_cap < numlines)
+        {
+            r_line_flags = I_Realloc(r_line_flags, (size_t)numlines);
+            r_line_valid = I_Realloc(r_line_valid, (size_t)numlines * sizeof(*r_line_valid));
+            r_line_cap = numlines;
+        }
+        if (r_line_cap > 0)
+        {
+            memset(r_line_valid, 0, (size_t)r_line_cap * sizeof(*r_line_valid));
+        }
+        r_line_gen = r_line_gen_global;
+    }
+
+    const int idx = (int)(line_def - lines);
+
+    if (r_line_valid[idx] != gametic)
+    {
+        r_line_valid[idx] = gametic;
+        r_line_flags[idx] = R_ComputeLineFlags(line_def);
+    }
+
+    return r_line_flags[idx];
 }
 
 // -----------------------------------------------------------------------------
@@ -191,7 +248,26 @@ static void R_RecalcLineFlags (line_t *line_def)
 
 void R_ClearClipSegs (void)
 {
+    if (solidcol == NULL)
+    {
+        solidcol = I_Realloc(NULL, MAXWIDTH);
+    }
+
     memset(solidcol, 0, MAXWIDTH);
+
+    // [PN] Slab context: everything outside [start, end) counts as solid, so
+    // BSP bbox checks and wall clipping only see this context's columns.
+    if (r_slab_active)
+    {
+        if (r_slab_start > 0)
+        {
+            memset(solidcol, 1, r_slab_start);
+        }
+        if (r_slab_end < MAXWIDTH)
+        {
+            memset(solidcol + r_slab_end, 1, MAXWIDTH - r_slab_end);
+        }
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -327,18 +403,16 @@ static void R_AddLine (seg_t *line)
     }
 
     // [JN] cph - roll up linedef properties in flags
-    if ((linedef = curline->linedef)->r_validcount != gametic) 
-    {
-        R_RecalcLineFlags(linedef);
-    }
+    linedef = curline->linedef;
+    const byte line_flags = R_GetLineFlags(linedef);
 
-    if (linedef->r_flags & RF_IGNORE)
+    if (line_flags & RF_IGNORE)
     {
         return;
     }
     else
     {
-        R_ClipWallSegment (x1, x2, linedef->r_flags & RF_CLOSED);
+        R_ClipWallSegment (x1, x2, line_flags & RF_CLOSED);
     }
 }
 
@@ -365,6 +439,7 @@ static const int checkcoord[12][4] =
 
 // -----------------------------------------------------------------------------
 // R_CheckBBox
+// [PN] Wide sprites are handled by the sector index; node boxes stay exact.
 // -----------------------------------------------------------------------------
 
 static boolean R_CheckBBox (const fixed_t *bspcoord)
@@ -372,16 +447,6 @@ static boolean R_CheckBBox (const fixed_t *bspcoord)
     angle_t    angle1, angle2;
     int        boxpos;
     const int *check;
-
-    // [PN] Expand bounding boxes by MAXRADIUS to keep wide sprites from
-    // disappearing when their centers are just behind a solid wall.
-    fixed_t expanded[4];
-    expanded[BOXLEFT]   = bspcoord[BOXLEFT]   - MAXRADIUS;
-    expanded[BOXRIGHT]  = bspcoord[BOXRIGHT]  + MAXRADIUS;
-    expanded[BOXTOP]    = bspcoord[BOXTOP]    + MAXRADIUS;
-    expanded[BOXBOTTOM] = bspcoord[BOXBOTTOM] - MAXRADIUS;
-    // [PN] Use expanded bbox without touching the original code below.
-    #define bspcoord expanded
 
     // Find the corners of the box that define the edges from current viewpoint.
     boxpos = (viewx <= bspcoord[BOXLEFT] ? 0 : viewx < bspcoord[BOXRIGHT ] ? 1 : 2) +
@@ -396,9 +461,6 @@ static boolean R_CheckBBox (const fixed_t *bspcoord)
 
     angle1 = R_PointToAngleCrispy (bspcoord[check[0]], bspcoord[check[1]]) - viewangle;
     angle2 = R_PointToAngleCrispy (bspcoord[check[2]], bspcoord[check[3]]) - viewangle;
-
-    // [PN] Restore original bspcoord symbol outside this block.
-    #undef bspcoord
 
     // [JN] cph - replaced old code, which was unclear and badly commented
     // Much more efficient code now
@@ -491,9 +553,10 @@ static void R_Subsector (int num)
     // A sector might have been split into several 
     //  subsectors during BSP building.
     // Thus we check whether its already added.
-    if (sub->sector->validcount != validcount && (!automapactive || automap_overlay))
+    if (!R_SectorVisited(sub->sector)
+    && (!automapactive || automap_overlay))
     {
-        sub->sector->validcount = validcount;
+        R_MarkSectorVisited(sub->sector);
         R_AddSprites (frontsector);
     }
 

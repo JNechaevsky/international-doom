@@ -28,6 +28,7 @@
 
 #include "id_vars.h"
 #include "id_func.h"
+#include "i_threads.h"
 
 
 // MACROS ------------------------------------------------------------------
@@ -65,10 +66,11 @@ planefunction_t floorfunc, ceilingfunc;
 
 #define MAXVISPLANES 128                     // must be a power of 2
 
-static visplane_t *visplanes[MAXVISPLANES];  // [JN] killough
-static visplane_t *freetail;                 // [JN] killough
-static visplane_t **freehead = &freetail;    // [JN] killough
-visplane_t *floorplane, *ceilingplane;
+// [PN] Column-slab render contexts: per-thread plan / clip state.
+static R_TLS visplane_t *visplanes[MAXVISPLANES];  // [JN] killough
+static R_TLS visplane_t *freetail;                 // [JN] killough
+static R_TLS visplane_t **freehead;                // [JN] killough
+R_TLS visplane_t *floorplane, *ceilingplane;
 
 // [JN] killough -- hash function for visplanes
 // Empirically verified to be fairly uniform:
@@ -79,9 +81,9 @@ visplane_t *floorplane, *ceilingplane;
 // [JN] killough 8/1/98: set static number of openings to be large enough
 // (a static limit is okay in this case and avoids difficulties in r_segs.c)
 
-size_t  maxopenings;
-int    *openings;     // [JN] 32-bit integer math
-int    *lastopening;  // [JN] 32-bit integer math
+R_TLS size_t  maxopenings;
+R_TLS int    *openings;     // [JN] 32-bit integer math
+R_TLS int    *lastopening;  // [JN] 32-bit integer math
 
 //
 // Clip values are the solid pixel bounding the range.
@@ -89,35 +91,60 @@ int    *lastopening;  // [JN] 32-bit integer math
 //  ceilingclip starts out -1
 //
 
-int floorclip[MAXWIDTH];    // [JN] 32-bit integer math
-int ceilingclip[MAXWIDTH];  // [JN] 32-bit integer math
+R_TLS int *floorclip;    // [JN] 32-bit integer math
+R_TLS int *ceilingclip;  // [JN] 32-bit integer math
 
 //
 // Texture mapping
 //
 
-static lighttable_t **planezlight;
-static fixed_t        planeheight;
-static int            planecolorbank;
-
 fixed_t *yslope;
 fixed_t  distscale[MAXWIDTH];
 
-static fixed_t cachedheight[MAXHEIGHT];
-static fixed_t cacheddistance[MAXHEIGHT];
-static fixed_t cachedxstep[MAXHEIGHT];
-static fixed_t cachedystep[MAXHEIGHT];
+static R_TLS fixed_t *cachedheight;
+static R_TLS fixed_t *cacheddistance;
+static R_TLS fixed_t *cachedxstep;
+static R_TLS fixed_t *cachedystep;
 
-static fixed_t xsmoothscrolloffset; // [crispy]
-static fixed_t ysmoothscrolloffset; // [crispy]
-
-// [JN] Flowing effect for swirling liquids.
-// Render-only coords:
-static fixed_t swirlFlow_x;
-static fixed_t swirlFlow_y;
-// Actual coords, updates on game tic via P_AnimateSurfaces:
 fixed_t swirlCoord_x;
 fixed_t swirlCoord_y;
+
+// [PN] Slab contexts: pin every flat on main so workers never enter the zone.
+static const byte **slab_flats;
+static int          slab_flats_num;
+
+void R_SlabPinFlats (void)
+{
+    if (slab_flats != NULL && slab_flats_num == numflats)
+    {
+        return;
+    }
+
+    slab_flats = I_Realloc(slab_flats, (size_t)numflats * sizeof(*slab_flats));
+
+    for (int i = 0 ; i < numflats ; i++)
+    {
+        slab_flats[i] = W_CacheLumpNumAsRaw(firstflat + i, PU_STATIC);
+
+        // Make sure precomputed swirl tables exist before any worker asks for them.
+        if (flattranslation[i] < 0)
+        {
+            const int effect = -flattranslation[i];
+            const int lumpnum = firstflat + i;
+
+            if (effect == 1)
+                R_SwirlingFlat(lumpnum);
+            else if (effect == 2)
+                R_WarpingFlat1(lumpnum);
+            else if (effect == 3)
+                R_WarpingFlat2(lumpnum);
+            else if (effect == 4)
+                R_WarpingFlat3(lumpnum);
+        }
+    }
+
+    slab_flats_num = numflats;
+}
 
 // -----------------------------------------------------------------------------========================================================================
 // R_InitSky
@@ -146,14 +173,258 @@ void R_InitSkyMap (void)
     skyiscale = FRACUNIT;
 }
 
+// [PN] Slab contexts draw planes inline; the main thread prepares each plane.
+
+#define SKYTEXTUREMIDSHIFTED 200
+#define FLATSCROLL(X) \
+    ((interpfactor << (X)) - (((63 - ((leveltime >> 1) & 63)) << (X) & 63) * FRACUNIT))
+#define SKYOFFSET2ANGLE(X) \
+    ((angle_t)((int64_t)(X) * (1 << (ANGLETOSKYSHIFT - FRACBITS))))
+
+typedef struct
+{
+    fixed_t             planeheight;
+    lighttable_t **planezlight;
+    int                 planecolorbank;
+    fixed_t             swirl_x;
+    fixed_t             swirl_y;
+    fixed_t             xsmooth;
+    fixed_t             ysmooth;
+    const byte         *source;
+
+    fixed_t *cachedheight;
+    fixed_t *cacheddistance;
+    fixed_t *cachedxstep;
+    fixed_t *cachedystep;
+    int     *spanstart;
+} plane_ctx_t;
+
+typedef struct
+{
+    visplane_t *pl;
+    boolean     sky;
+
+    // Flat plane.
+    const byte         *source;
+    fixed_t             planeheight;
+    lighttable_t **planezlight;
+    int                 planecolorbank;
+    fixed_t             swirl_x;
+    fixed_t             swirl_y;
+    fixed_t             xsmooth;
+    fixed_t             ysmooth;
+    int                 stop;
+    int                 lumpnum;
+    boolean             release;
+
+    // Sky plane.
+    int                 texture;
+    int                 texture2;
+    boolean             double_sky;
+    int                 offset;
+    int                 offset2;
+    angle_t             an;
+    angle_t             an2;
+    fixed_t             base_iscale;
+    int                 texheight;
+} plane_work_t;
+
+static R_TLS int            interpfactor;
+static R_TLS int            spanstart[MAXHEIGHT];
+static R_TLS fixed_t        plane_sky_offset1, plane_sky_offset2;
+
+static void R_PrepareFlatPlane (plane_work_t *const work)
+{
+    visplane_t *const pl = work->pl;
+    const int swirling = (flattranslation[pl->picnum] == -1) ? 1 :
+                         (flattranslation[pl->picnum] == -2) ? 2 :
+                         (flattranslation[pl->picnum] == -3) ? 3 :
+                         (flattranslation[pl->picnum] == -4) ? 4 : 0;
+    const int lumpnum = firstflat + (swirling ? pl->picnum : flattranslation[pl->picnum]);
+
+    work->stop = pl->maxx + 1;
+    work->lumpnum = lumpnum;
+
+    if (swirling == 0 && r_slab_active)
+    {
+        // [PN] Slab worker: pinned flat, no zone access / release.
+        work->release = false;
+        work->source = slab_flats[lumpnum - firstflat];
+    }
+    else
+    {
+        work->release = (swirling == 0);
+
+        work->source = swirling == 1 ? R_SwirlingFlat(lumpnum) :
+                       swirling == 2 ? R_WarpingFlat1(lumpnum) :
+                       swirling == 3 ? R_WarpingFlat2(lumpnum) :
+                       swirling == 4 ? R_WarpingFlat3(lumpnum) :
+                                       W_CacheLumpNumAsRaw(lumpnum, PU_STATIC);
+    }
+
+    if (swirling == 1)
+    {
+        work->swirl_x = swirlCoord_x;
+        work->swirl_y = swirlCoord_y;
+    }
+    else if (swirling > 1)
+    {
+        work->swirl_x = swirlCoord_x >> 2;
+        work->swirl_y = swirlCoord_y >> 2;
+    }
+    else
+    {
+        work->swirl_x = 0;
+        work->swirl_y = 0;
+    }
+
+    // [crispy] Use old value of interpfactor if uncapped and paused.
+    if (vid_uncapped_fps && realleveltime > oldleveltime && !crl_freeze)
+    {
+        if (leveltime & 1)
+        {
+            interpfactor = (FRACUNIT + fractionaltic) >> 1;
+        }
+        else
+        {
+            interpfactor = fractionaltic >> 1;
+        }
+    }
+    else if (!vid_uncapped_fps)
+    {
+        interpfactor = 0;
+    }
+
+    // [crispy] use smoothscrolloffsets to unconditionally animate scrolling floors
+    switch (pl->special)
+    {
+        case 201:
+        case 202:
+        case 203:          // Scroll_North_xxx
+            work->xsmooth = 0;
+            work->ysmooth = FLATSCROLL(pl->special - 201);
+            break;
+        case 204:
+        case 205:
+        case 206:          // Scroll_East_xxx
+            work->xsmooth = -FLATSCROLL(pl->special - 204);
+            work->ysmooth = 0;
+            break;
+        case 207:
+        case 208:
+        case 209:          // Scroll_South_xxx
+            work->xsmooth = 0;
+            work->ysmooth = -FLATSCROLL(pl->special - 207);
+            break;
+        case 210:
+        case 211:
+        case 212:          // Scroll_West_xxx
+            work->xsmooth = FLATSCROLL(pl->special - 210);
+            work->ysmooth = 0;
+            break;
+        case 213:
+        case 214:
+        case 215:          // Scroll_NorthWest_xxx
+            work->xsmooth = FLATSCROLL(pl->special - 213);
+            work->ysmooth = FLATSCROLL(pl->special - 213);
+            break;
+        case 216:
+        case 217:
+        case 218:          // Scroll_NorthEast_xxx
+            work->xsmooth = -FLATSCROLL(pl->special - 216);
+            work->ysmooth = FLATSCROLL(pl->special - 216);
+            break;
+        case 219:
+        case 220:
+        case 221:          // Scroll_SouthEast_xxx
+            work->xsmooth = -FLATSCROLL(pl->special - 219);
+            work->ysmooth = -FLATSCROLL(pl->special - 219);
+            break;
+        case 222:
+        case 223:
+        case 224:          // Scroll_SouthWest_xxx
+            work->xsmooth = FLATSCROLL(pl->special - 222);
+            work->ysmooth = -FLATSCROLL(pl->special - 222);
+            break;
+        default:
+            work->xsmooth = 0;
+            work->ysmooth = 0;
+            break;
+    }
+
+    work->planeheight = abs(pl->height - viewz);
+    const int light = BETWEEN(0, LIGHTLEVELS-1, (pl->lightlevel >> LIGHTSEGSHIFT) + (extralight * LIGHTBRIGHT));
+    work->planecolorbank = pl->colorbank;
+    work->planezlight = zlight[light];
+}
+
+static void R_PrepareSkyPlane (plane_work_t *const work)
+{
+    visplane_t *const pl = work->pl;
+    int texture, texture2 = 0;
+    int offset = 0, offset2 = 0;
+    angle_t an = viewangle, an2 = viewangle;
+    int skyheight;
+
+    if (DoubleSky)
+    {
+        texture = texturetranslation[Sky1Texture];
+        texture2 = texturetranslation[Sky2Texture];
+
+        if (vid_uncapped_fps)
+        {
+            an += SKYOFFSET2ANGLE(plane_sky_offset1);
+            an2 += SKYOFFSET2ANGLE(plane_sky_offset2);
+        }
+        else
+        {
+            offset = Sky1ColumnOffset >> FRACBITS;
+            offset2 = Sky2ColumnOffset >> FRACBITS;
+        }
+
+        skyheight = MIN(R_GetPatchHeight(texture, 0), R_GetPatchHeight(texture2, 0));
+        work->double_sky = true;
+    }
+    else
+    {
+        if (pl->special == 200)
+        {
+            if (vid_uncapped_fps)
+                an += SKYOFFSET2ANGLE(plane_sky_offset2);
+            else
+                offset = Sky2ColumnOffset >> FRACBITS;
+
+            texture = texturetranslation[Sky2Texture];
+        }
+        else
+        {
+            if (vid_uncapped_fps)
+                an += SKYOFFSET2ANGLE(plane_sky_offset1);
+            else
+                offset = Sky1ColumnOffset >> FRACBITS;
+
+            texture = texturetranslation[Sky1Texture];
+        }
+
+        skyheight = R_GetPatchHeight(texture, 0);
+        work->double_sky = false;
+    }
+
+    work->texture = texture;
+    work->texture2 = texture2;
+    work->offset = offset;
+    work->offset2 = offset2;
+    work->an = an;
+    work->an2 = an2;
+    work->base_iscale = FRACUNIT / vid_resolution;
+    work->texheight = skyheight;
+}
+
 // -----------------------------------------------------------------------------
 // R_MapPlane
-//
-// Uses global vars: planeheight, viewx, viewy
-// BASIC PRIMITIVE
 // -----------------------------------------------------------------------------
 
-static void R_MapPlane (int y, int x1, int x2)
+static void R_MapPlane (plane_ctx_t *const ctx, const int y, const int x1, const int x2)
 {
     fixed_t distance;
 
@@ -164,13 +435,6 @@ static void R_MapPlane (int y, int x1, int x2)
     }
 #endif
 
-    // [crispy] visplanes with the same flats now match up far better than before
-    // adapted from prboom-plus/src/r_plane.c:191-239, translated to fixed-point math
-    //
-    // SoM: because centery is an actual row of pixels (and it isn't really the
-    // center row because there are an even number of rows) some corrections need
-    // to be made depending on where the row lies relative to the centery row.
-
     if (centery == y)
     {
         return;
@@ -178,37 +442,31 @@ static void R_MapPlane (int y, int x1, int x2)
 
     const int dy = abs((centery - y) << FRACBITS);
 
-    if (planeheight != cachedheight[y])
+    if (ctx->planeheight != ctx->cachedheight[y])
     {
-        cachedheight[y] = planeheight;
-        distance = cacheddistance[y] = FixedMul(planeheight, yslope[y]);
+        ctx->cachedheight[y] = ctx->planeheight;
+        distance = ctx->cacheddistance[y] = FixedMul(ctx->planeheight, yslope[y]);
         // [FG] avoid right-shifting in FixedMul() followed by left-shifting in FixedDiv()
-        ds_xstep = cachedxstep[y] = (fixed_t)((int64_t)viewsin * planeheight / dy) << detailshift;
-        ds_ystep = cachedystep[y] = (fixed_t)((int64_t)viewcos * planeheight / dy) << detailshift;
+        ctx->cachedxstep[y] = (fixed_t)((int64_t)viewsin * ctx->planeheight / dy) << detailshift;
+        ctx->cachedystep[y] = (fixed_t)((int64_t)viewcos * ctx->planeheight / dy) << detailshift;
     }
     else
     {
-        distance = cacheddistance[y];
-        ds_xstep = cachedxstep[y];
-        ds_ystep = cachedystep[y];
+        distance = ctx->cacheddistance[y];
     }
 
     const int dx = x1 - centerx;
+    fixed_t xfrac = viewx + FixedMul(viewcos, distance) + dx * ctx->cachedxstep[y];
+    fixed_t yfrac = -viewy - FixedMul(viewsin, distance) + dx * ctx->cachedystep[y];
 
-    ds_xfrac = viewx + FixedMul(viewcos, distance) + dx * ds_xstep;
-    ds_yfrac = -viewy - FixedMul(viewsin, distance) + dx * ds_ystep;
+    xfrac += ctx->xsmooth + ctx->swirl_x;
+    yfrac += ctx->ysmooth + ctx->swirl_y;
 
-     // [crispy]
-    ds_xfrac += xsmoothscrolloffset;
-    ds_yfrac += ysmoothscrolloffset;
-
-    // [JN] Add flowing offsets.
-    ds_xfrac += swirlFlow_x;
-    ds_yfrac += swirlFlow_y;
+    lighttable_t *cm;
 
     if (fixedcolormap)
     {
-        ds_colormap = fixedcolormap;
+        cm = fixedcolormap;
     }
     else
     {
@@ -217,18 +475,22 @@ static void R_MapPlane (int y, int x1, int x2)
         if (index >= MAXLIGHTZ)
             index = MAXLIGHTZ - 1;
 
-        const lighttable_t *const base = planezlight[index];
-        ds_colormap = planecolorbank
-                    ? R_ColLight_Apply(planecolorbank, base)
-                    : (lighttable_t *)base;
+        const lighttable_t *const base = ctx->planezlight[index];
+        cm = ctx->planecolorbank
+           ? R_ColLight_Apply(ctx->planecolorbank, base)
+           : (lighttable_t *)base;
     }
 
-    ds_y = y;
     ds_x1 = x1;
     ds_x2 = x2;
-
-    // High or low detail
-    R_QueueSpan();
+    ds_y = y;
+    ds_source = ctx->source;
+    ds_colormap = cm;
+    ds_xstep = ctx->cachedxstep[y];
+    ds_ystep = ctx->cachedystep[y];
+    ds_xfrac = xfrac;
+    ds_yfrac = yfrac;
+    spanfunc();
 }
 
 // -----------------------------------------------------------------------------
@@ -239,6 +501,36 @@ static void R_MapPlane (int y, int x1, int x2)
 void R_ClearPlanes (void)
 {
     int i;
+
+    // [PN] Per-thread free list: the head is a TLS pointer, so init it lazily.
+    if (freehead == NULL)
+    {
+        freehead = &freetail;
+    }
+
+    // [PN] Per-thread clip rows, row caches and span starts (kept out of the TLS image).
+    if (floorclip == NULL)
+    {
+        floorclip = I_Realloc(NULL, MAXWIDTH * sizeof(*floorclip));
+        ceilingclip = I_Realloc(NULL, MAXWIDTH * sizeof(*ceilingclip));
+        memset(floorclip, 0, MAXWIDTH * sizeof(*floorclip));
+        memset(ceilingclip, 0, MAXWIDTH * sizeof(*ceilingclip));
+    }
+    if (cachedheight == NULL)
+    {
+        // [PN] The serial static arrays were zero-initialised; keep that for
+        // flats at eye height, where cachedheight[y] == planeheight == 0 on
+        // the first access and the remaining row caches are read directly.
+        cachedheight = I_Realloc(NULL, MAXHEIGHT * sizeof(*cachedheight));
+        cacheddistance = I_Realloc(NULL, MAXHEIGHT * sizeof(*cacheddistance));
+        cachedxstep = I_Realloc(NULL, MAXHEIGHT * sizeof(*cachedxstep));
+        cachedystep = I_Realloc(NULL, MAXHEIGHT * sizeof(*cachedystep));
+        memset(cachedheight, 0, MAXHEIGHT * sizeof(*cachedheight));
+        memset(cacheddistance, 0, MAXHEIGHT * sizeof(*cacheddistance));
+        memset(cachedxstep, 0, MAXHEIGHT * sizeof(*cachedxstep));
+        memset(cachedystep, 0, MAXHEIGHT * sizeof(*cachedystep));
+        memset(spanstart, 0, MAXHEIGHT * sizeof(*spanstart));
+    }
 
     // opening / clipping determination
     for (i = 0 ; i < viewwidth ; i++)
@@ -265,8 +557,7 @@ void R_ClearPlanes (void)
     lastopening = openings;
 
     // texture calculation
-    memset(cachedheight, 0, sizeof(cachedheight));
-    planecolorbank = 0; // [PN] Default to neutral bank until a plane selects one.
+    memset(cachedheight, 0, MAXHEIGHT * sizeof(*cachedheight));
 }
 
 // -----------------------------------------------------------------------------
@@ -416,420 +707,200 @@ visplane_t *const R_CheckPlane (visplane_t *const pl, int start, int stop)
 
 static void
 R_MakeSpans
-( unsigned int x,   // [JN] 32-bit integer math
+( plane_ctx_t *const ctx,
+  unsigned int x,   // [JN] 32-bit integer math
   unsigned int t1,  // [JN] 32-bit integer math
   unsigned int b1,  // [JN] 32-bit integer math
   unsigned int t2,  // [JN] 32-bit integer math
   unsigned int b2)  // [JN] 32-bit integer math
 {
-    // spanstart holds the start of a plane span
-    static int spanstart[MAXHEIGHT];
-
     for ( ; t1 < t2 && t1 <= b1 ; t1++)
     {
-        R_MapPlane(t1, spanstart[t1], x-1);
+        R_MapPlane(ctx, t1, ctx->spanstart[t1], x-1);
     }
     for ( ; b1 > b2 && b1 >= t1 ; b1--)
     {
-        R_MapPlane(b1, spanstart[b1], x-1);
+        R_MapPlane(ctx, b1, ctx->spanstart[b1], x-1);
     }
     while (t2 < t1 && t2 <= b2)
     {
-        spanstart[t2++] = x;
+        ctx->spanstart[t2++] = x;
     }
     while (b2 > b1 && b2 >= t2)
     {
-        spanstart[b2--] = x;
+        ctx->spanstart[b2--] = x;
     }
 }
 
-// -----------------------------------------------------------------------------
-// R_DrawPlanes
-// At the end of each frame.
-// -----------------------------------------------------------------------------
+// [PN] R_DrawFlatPlane: emits one flat visplane's spans in R_MakeSpans order.
 
-#define SKYTEXTUREMIDSHIFTED 200
-#define FLATSCROLL(X) \
-    ((interpfactor << (X)) - (((63 - ((leveltime >> 1) & 63)) << (X) & 63) * FRACUNIT))
-// [PN] Keep signed math for MAPINFO negative sky scroll speeds; cast to angle_t
-// only at the end to map onto the engine's 32-bit angle ring.
-#define SKYOFFSET2ANGLE(X) \
-    ((angle_t)((int64_t)(X) * (1 << (ANGLETOSKYSHIFT - FRACBITS))))
+static void R_DrawFlatPlane (plane_ctx_t *const ctx, const plane_work_t *const work)
+{
+    visplane_t *const pl = work->pl;
+
+    ctx->planeheight = work->planeheight;
+    ctx->planezlight = work->planezlight;
+    ctx->planecolorbank = work->planecolorbank;
+    ctx->swirl_x = work->swirl_x;
+    ctx->swirl_y = work->swirl_y;
+    ctx->xsmooth = work->xsmooth;
+    ctx->ysmooth = work->ysmooth;
+    ctx->source = work->source;
+
+    pl->top[pl->minx-1] = pl->top[work->stop] = USHRT_MAX;
+
+    for (int x = pl->minx ; x <= work->stop ; x++)
+    {
+        R_MakeSpans(ctx, x, pl->top[x-1], pl->bottom[x-1], pl->top[x], pl->bottom[x]);
+    }
+}
+
+// [PN] R_DrawSkyPlane: draws one visplane's sky columns with R_DrawSkyColumn.
+
+static void R_ApplyPlaneCommand (const i_drawcmd_t *const cmd, const int x1, const int x2);
+
+static void R_DrawSkyPlane (const plane_work_t *const work)
+{
+    visplane_t *const pl = work->pl;
+    const fixed_t base_fracstep = work->base_iscale;
+    const int sky_mode = vis_linear_sky;
+    const int skyheight = work->texheight;
+    const int texture = work->texture;
+    const int texture2 = work->texture2;
+    const int offset = work->offset;
+    const int offset2 = work->offset2;
+
+    for (int x = pl->minx ; x <= pl->maxx ; x++)
+    {
+        const int yl = pl->top[x];
+
+        if (yl == USHRT_MAX || yl > (const int)pl->bottom[x])
+        {
+            continue;
+        }
+
+        const int yh = pl->bottom[x];
+
+        // [PN] Cylindrical sky projection.
+        const int fracstep = (sky_mode == 2)
+                           ? FixedMul(base_fracstep, abs(finecosine[xtoviewangle[x] >> ANGLETOFINESHIFT]))
+                           : base_fracstep;
+
+        const byte *source;
+        const byte *source2 = NULL;
+
+        if (work->double_sky)
+        {
+            // [crispy] Optionally draw skies horizontally linear.
+            const int angle = ((work->an + (sky_mode == 1 ?
+                                linearskyangle[x] : xtoviewangle[x])) ^ gp_flip_levels) >> ANGLETOSKYSHIFT;
+            const int angle2 = ((work->an2 + (sky_mode == 1 ?
+                                 linearskyangle[x] : xtoviewangle[x])) ^ gp_flip_levels) >> ANGLETOSKYSHIFT;
+
+            source = R_GetColumn(texture, angle + offset);
+            source2 = R_GetColumn(texture2, angle2 + offset2);
+        }
+        else
+        {
+            const int angle = ((work->an + (sky_mode == 1 ?
+                                linearskyangle[x] : xtoviewangle[x])) ^ gp_flip_levels) >> ANGLETOSKYSHIFT;
+
+            source = R_GetColumn(texture, angle + offset);
+        }
+
+        i_drawcmd_t cmd;
+
+        cmd.func = R_DrawSkyColumn;
+        cmd.kind = I_DRAW_COLUMN;
+        cmd.x1 = x;
+        cmd.x2 = yh;
+        cmd.y = yl;
+        cmd.source = source;
+        cmd.colormap0 = NULL;
+        cmd.colormap1 = NULL;
+        cmd.brightmap = source2;
+        cmd.translation = NULL;
+        cmd.iscale = fracstep;
+        cmd.texturemid = SKYTEXTUREMIDSHIFTED * FRACUNIT + (yl - centery) * fracstep;
+        cmd.texheight = skyheight;
+        cmd.xfrac = cmd.yfrac = cmd.xstep = cmd.ystep = 0;
+
+        R_ApplyPlaneCommand(&cmd, x, x);
+    }
+}
+
+static void R_ApplyPlaneCommand (const i_drawcmd_t *const cmd, const int x1, const int x2)
+{
+    if (cmd->kind == I_DRAW_COLUMN)
+    {
+        dc_x = cmd->x1;
+        dc_yl = cmd->y;
+        dc_yh = cmd->x2;
+        dc_source = cmd->source;
+        dc_colormap[0] = (lighttable_t *)cmd->colormap0;
+        dc_colormap[1] = (lighttable_t *)cmd->colormap1;
+        dc_brightmap = cmd->brightmap;
+        dc_translation = cmd->translation;
+        dc_iscale = cmd->iscale;
+        dc_texturemid = cmd->texturemid;
+        dc_texheight = cmd->texheight;
+
+        cmd->func();
+    }
+    else
+    {
+        const int dx = x1 - cmd->x1;
+
+        ds_x1 = x1;
+        ds_x2 = x2;
+        ds_y = cmd->y;
+        ds_source = cmd->source;
+        ds_colormap = (lighttable_t *)cmd->colormap0;
+        ds_xstep = cmd->xstep;
+        ds_ystep = cmd->ystep;
+        ds_xfrac = cmd->xfrac + (fixed_t)((int64_t)dx * cmd->xstep);
+        ds_yfrac = cmd->yfrac + (fixed_t)((int64_t)dx * cmd->ystep);
+
+        cmd->func();
+    }
+}
 
 void R_DrawPlanes (void)
 {
-    const byte *source;
-    const byte *source2;
-    pixel_t *dest;
-    int count;
-    int offset;
-    int skyTexture;
-    int offset2;
-    int skyTexture2;
-    int frac;
-    // [PN] Cylindrical sky projection scales fracstep per column from this base.
-    const int base_fracstep = FRACUNIT / vid_resolution;
-    int fracstep = base_fracstep;
-    static int interpfactor; // [crispy]
-    int heightmask; // [crispy]
-    static int prev_skyTexture, prev_skyTexture2, skyheight; // [crispy]
-    angle_t smoothDelta1 = 0, smoothDelta2 = 0; // [JN] Smooth sky scrolling.
-    // [PN] Sky offsets are now interpolated with fractionaltic * Sky*ScrollDelta
-    // to smooth intra-tic motion in uncapped mode while preserving map scroll speed.
-    fixed_t skyOffset1 = Sky1ColumnOffset;
-    fixed_t skyOffset2 = Sky2ColumnOffset;
+    // [PN] Interpolate sky scrolling for uncapped framerate.
+    plane_sky_offset1 = Sky1ColumnOffset;
+    plane_sky_offset2 = Sky2ColumnOffset;
 
-    // [JN] Interpolate sky scrolling for uncapped framerate.
     if (vid_uncapped_fps && realleveltime > oldleveltime && !crl_freeze)
     {
-        skyOffset1 += FixedMul(fractionaltic, Sky1ScrollDelta);
-        skyOffset2 += FixedMul(fractionaltic, Sky2ScrollDelta);
+        plane_sky_offset1 += FixedMul(fractionaltic, Sky1ScrollDelta);
+        plane_sky_offset2 += FixedMul(fractionaltic, Sky2ScrollDelta);
     }
 
-    IDRender.numopenings = lastopening - openings;
+    plane_ctx_t seq_ctx = { 0 };
+    seq_ctx.cachedheight = cachedheight;
+    seq_ctx.cacheddistance = cacheddistance;
+    seq_ctx.cachedxstep = cachedxstep;
+    seq_ctx.cachedystep = cachedystep;
+    seq_ctx.spanstart = spanstart;
 
     for (int i = 0 ; i < MAXVISPLANES ; i++)
-    for (visplane_t *pl = visplanes[i] ; pl ; pl = pl->next, IDRender.numplanes++)
+    for (visplane_t *pl = visplanes[i] ; pl ; pl = pl->next)
     if (pl->minx <= pl->maxx)
     {
-        if (pl->picnum == skyflatnum)
-        {                       // Sky flat
-            // [PN] The sky is drawn right here, so flush everything that was
-            // recorded before it to keep the drawing order intact.
-            R_DrawQueued();
+        plane_work_t work;
+        work.pl = pl;
+        work.sky = (pl->picnum == skyflatnum);
 
-            if (DoubleSky)
-            {                   // Render 2 layers, sky 1 in front
-                skyTexture = texturetranslation[Sky1Texture];
-                skyTexture2 = texturetranslation[Sky2Texture];
-
-                if (vid_uncapped_fps)
-                {
-                    offset = 0;
-                    offset2 = 0;
-                    smoothDelta1 = SKYOFFSET2ANGLE(skyOffset1);
-                    smoothDelta2 = SKYOFFSET2ANGLE(skyOffset2);
-                }
-                else
-                {
-                    offset = Sky1ColumnOffset >> FRACBITS;
-                    offset2 = Sky2ColumnOffset >> FRACBITS;
-                    smoothDelta1 = 0;
-                    smoothDelta2 = 0;
-                }
-                
-                if (skyTexture != prev_skyTexture ||
-                    skyTexture2 != prev_skyTexture2)
-                {
-                    skyheight = MIN(R_GetPatchHeight(skyTexture, 0),
-                                    R_GetPatchHeight(skyTexture2, 0));
-                    prev_skyTexture = skyTexture;
-                    prev_skyTexture2 = skyTexture2;
-                }
-
-                for (int x = pl->minx; x <= pl->maxx; x++)
-                {
-                    dc_yl = pl->top[x];
-                    dc_yh = pl->bottom[x];
-                    if ((unsigned) dc_yl <= dc_yh) // [crispy] 32-bit integer math
-                    {
-                        // [PN] Cylindrical sky projection.
-                        fracstep = (vis_linear_sky == 2)
-                                 ? FixedMul(base_fracstep, abs(finecosine[xtoviewangle[x] >> ANGLETOFINESHIFT]))
-                                 : base_fracstep;
-
-                        // [crispy] Optionally draw skies horizontally linear.
-                        const int angle = ((viewangle + smoothDelta1 + (vis_linear_sky == 1 ? 
-                                        linearskyangle[x] : xtoviewangle[x])) ^ gp_flip_levels) >> ANGLETOSKYSHIFT;
-                        const int angle2 = ((viewangle + smoothDelta2 + (vis_linear_sky == 1 ? 
-                                         linearskyangle[x] : xtoviewangle[x])) ^ gp_flip_levels) >> ANGLETOSKYSHIFT;
-
-                        count = dc_yh - dc_yl;
-                        if (count < 0)
-                        {
-                            return;
-                        }
-                        source = R_GetColumn(skyTexture, angle + offset);
-                        source2 = R_GetColumn(skyTexture2, angle2 + offset2);
-                        dest = ylookup[dc_yl] + columnofs[flipviewwidth[x]];
-                        frac = SKYTEXTUREMIDSHIFTED * FRACUNIT + (dc_yl - centery) * fracstep;
-
-                        // not a power of 2 -- killough
-                        if (skyheight & (skyheight - 1))
-                        {
-                            heightmask = skyheight << FRACBITS;
-
-                            if (frac < 0)
-                                while ((frac += heightmask) < 0);
-                            else
-                                while (frac >= heightmask)
-                                    frac -= heightmask;
-
-                            do
-                            {
-                                if (source[frac >> FRACBITS])
-                                {
-                                    *dest = pal_color[source[frac >> FRACBITS]];
-                                }
-                                else
-                                {
-                                    *dest = pal_color[source2[frac >> FRACBITS]];
-                                }
-                                dest++;
-                                if ((frac += fracstep) >= heightmask)
-                                {
-                                    frac -= heightmask;
-                                }
-                            } while (count--);
-                        }
-                        // texture height is a power of 2 -- killough
-                        else
-                        {
-                            heightmask = skyheight - 1;
-
-                            do
-                            {
-                                if (source[(frac >> FRACBITS) & heightmask])
-                                {
-                                    *dest = pal_color[source[(frac >> FRACBITS) & heightmask]];
-                                }
-                                else
-                                {
-                                    *dest = pal_color[source2[(frac >> FRACBITS) & heightmask]];
-                                }
-
-                                dest++;
-                                frac += fracstep;
-                            } while (count--);
-                        }
-                    }
-                }
-            }
-            else
-            {                   // Render single layer
-                if (pl->special == 200)
-                {               // Use sky 2
-                    if (vid_uncapped_fps)
-                    {
-                        offset = 0;
-                        smoothDelta1 = SKYOFFSET2ANGLE(skyOffset2);
-                    }
-                    else
-                    {
-                        offset = Sky2ColumnOffset >> FRACBITS;
-                        smoothDelta1 = 0;
-                    }
-                    skyTexture = texturetranslation[Sky2Texture];
-                }
-                else
-                {               // Use sky 1
-                    if (vid_uncapped_fps)
-                    {
-                        offset = 0;
-                        smoothDelta1 = SKYOFFSET2ANGLE(skyOffset1);
-                    }
-                    else
-                    {
-                        offset = Sky1ColumnOffset >> FRACBITS;
-                        smoothDelta1 = 0;
-                    }
-                    skyTexture = texturetranslation[Sky1Texture];
-                }
-
-                if (skyTexture != prev_skyTexture)
-                {
-                    skyheight = R_GetPatchHeight(skyTexture, 0);
-                    prev_skyTexture = skyTexture;
-                }
-
-                for (int x = pl->minx; x <= pl->maxx; x++)
-                {
-                    dc_yl = pl->top[x];
-                    dc_yh = pl->bottom[x];
-                    if ((unsigned) dc_yl <= dc_yh) // [crispy] 32-bit integer math
-                    {
-                        // [PN] Cylindrical sky projection.
-                        fracstep = (vis_linear_sky == 2)
-                                 ? FixedMul(base_fracstep, abs(finecosine[xtoviewangle[x] >> ANGLETOFINESHIFT]))
-                                 : base_fracstep;
-
-                        // [crispy] Optionally draw skies horizontally linear.
-                        const int angle = ((viewangle + smoothDelta1 + (vis_linear_sky == 1 ? 
-                                        linearskyangle[x] : xtoviewangle[x])) ^ gp_flip_levels) >> ANGLETOSKYSHIFT;
-
-                        count = dc_yh - dc_yl;
-                        if (count < 0)
-                        {
-                            return;
-                        }
-                        source = R_GetColumn(skyTexture, angle + offset);
-                        dest = ylookup[dc_yl] + columnofs[flipviewwidth[x]];
-                        frac = SKYTEXTUREMIDSHIFTED * FRACUNIT + (dc_yl - centery) * fracstep;
-                        // not a power of 2 -- killough
-                        if (skyheight & (skyheight - 1))
-                        {
-                            heightmask = skyheight << FRACBITS;
-
-                            if (frac < 0)
-                                while ((frac += heightmask) < 0);
-                            else
-                                while (frac >= heightmask)
-                                    frac -= heightmask;
-
-                            do
-                            {
-                                *dest = pal_color[source[frac >> FRACBITS]];
-                                dest++;
-
-                                if ((frac += fracstep) >= heightmask)
-                                {
-                                    frac -= heightmask;
-                                }
-                            } while (count--);
-                        }
-                        // texture height is a power of 2 -- killough
-                        else
-                        {
-                            heightmask = skyheight - 1;
-
-                            do
-                            {
-                                *dest = pal_color[source[(frac >> FRACBITS) & heightmask]];
-                                dest++;
-                                frac += fracstep;
-                            } while (count--);
-                        }
-                    }
-                }
-            }
-        }
-        else  // regular flat
+        if (work.sky)
         {
-            const int swirling = (flattranslation[pl->picnum] == -1) ? 1 :
-                                 (flattranslation[pl->picnum] == -2) ? 2 :
-                                 (flattranslation[pl->picnum] == -3) ? 3 :
-                                 (flattranslation[pl->picnum] == -4) ? 4 : 0;
-            const int stop = pl->maxx + 1;
-            const int lumpnum = firstflat + (swirling ? pl->picnum : flattranslation[pl->picnum]);
-
-            // [crispy] adapt swirl from src/doom to src/hexen
-            ds_source = swirling == 1 ? R_SwirlingFlat(lumpnum) :
-                        swirling == 2 ? R_WarpingFlat1(lumpnum) :
-                        swirling == 3 ? R_WarpingFlat2(lumpnum) :
-                        swirling == 4 ? R_WarpingFlat3(lumpnum) :
-                                        W_CacheLumpNumAsRaw(lumpnum, PU_STATIC);
-
-            // [JN] Apply flowing effect to swirling liquids.
-            if (swirling == 1)
-            {
-                swirlFlow_x = swirlCoord_x;
-                swirlFlow_y = swirlCoord_y;
-            }
-            else // Less amplitude for sludge and lava (/4).
-            if (swirling > 1)
-            {
-                swirlFlow_x = swirlCoord_x >> 2;
-                swirlFlow_y = swirlCoord_y >> 2;
-            }
-            else
-            {
-                swirlFlow_x = 0;
-                swirlFlow_y = 0;
-            }
-
-            // [crispy] Use old value of interpfactor if uncapped and paused. This
-            // ensures that scrolling stops smoothly when pausing.
-            if (vid_uncapped_fps && realleveltime > oldleveltime && !crl_freeze)
-            {
-                // [crispy] Scrolling normally advances every *other* gametic, so
-                // interpolation needs to span two tics
-                if (leveltime & 1)
-                {
-                    interpfactor = (FRACUNIT + fractionaltic) >> 1;
-                }
-                else
-                {
-                    interpfactor = fractionaltic >> 1;
-                }
-            }
-            else if (!vid_uncapped_fps)
-            {
-                interpfactor = 0;
-            }
-
-            //[crispy] use smoothscrolloffsets to unconditonally animate all scrolling floors
-            switch (pl->special)
-            {                       // Handle scrolling flats
-                case 201:
-                case 202:
-                case 203:          // Scroll_North_xxx
-                    xsmoothscrolloffset = 0;
-                    ysmoothscrolloffset = FLATSCROLL(pl->special - 201);
-                    break;
-                case 204:
-                case 205:
-                case 206:          // Scroll_East_xxx
-                    xsmoothscrolloffset = -FLATSCROLL(pl->special - 204);
-                    ysmoothscrolloffset = 0;
-                    break;
-                case 207:
-                case 208:
-                case 209:          // Scroll_South_xxx
-                    xsmoothscrolloffset = 0;
-                    ysmoothscrolloffset = -FLATSCROLL(pl->special - 207);
-                    break;
-                case 210:
-                case 211:
-                case 212:          // Scroll_West_xxx
-                    xsmoothscrolloffset = FLATSCROLL(pl->special - 210);
-                    ysmoothscrolloffset = 0;
-                    break;
-                case 213:
-                case 214:
-                case 215:          // Scroll_NorthWest_xxx
-                    xsmoothscrolloffset = FLATSCROLL(pl->special - 213);
-                    ysmoothscrolloffset = FLATSCROLL(pl->special - 213);
-                    break;
-                case 216:
-                case 217:
-                case 218:          // Scroll_NorthEast_xxx
-                    xsmoothscrolloffset = -FLATSCROLL(pl->special - 216);
-                    ysmoothscrolloffset = FLATSCROLL(pl->special - 216);
-                    break;
-                case 219:
-                case 220:
-                case 221:          // Scroll_SouthEast_xxx
-                    xsmoothscrolloffset = -FLATSCROLL(pl->special - 219);
-                    ysmoothscrolloffset = -FLATSCROLL(pl->special - 219);
-                    break;
-                case 222:
-                case 223:
-                case 224:          // Scroll_SouthWest_xxx
-                    xsmoothscrolloffset = FLATSCROLL(pl->special - 222);
-                    ysmoothscrolloffset = -FLATSCROLL(pl->special - 222);
-                    break;
-                default:
-                    xsmoothscrolloffset = 0;
-                    ysmoothscrolloffset = 0;
-                    break;
-            }
-
-            planeheight = abs(pl->height-viewz);
-            // [PN] Ensure 'light' is within the range [0, LIGHTLEVELS - 1] inclusively.
-            const int light = BETWEEN(0, LIGHTLEVELS-1, (pl->lightlevel >> LIGHTSEGSHIFT) + (extralight * LIGHTBRIGHT));
-            planecolorbank = pl->colorbank;
-            planezlight = zlight[light];
-            pl->top[pl->minx-1] = pl->top[stop] = USHRT_MAX;
-
-            for (int x = pl->minx ; x <= stop ; x++)
-            {
-                R_MakeSpans(x,pl->top[x-1], pl->bottom[x-1], pl->top[x], pl->bottom[x]);
-            }
-
-            if (!swirling)
-            {
-                W_ReleaseLumpNum(lumpnum);
-            }
+            R_PrepareSkyPlane(&work);
+            R_DrawSkyPlane(&work);
+        }
+        else
+        {
+            R_PrepareFlatPlane(&work);
+            R_DrawFlatPlane(&seq_ctx, &work);
         }
     }
 }

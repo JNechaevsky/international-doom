@@ -24,7 +24,6 @@
 #include "r_local.h"
 #include "v_video.h"
 #include "v_trans.h" // [crispy] blending functions
-#include "i_threads.h"
 
 /*
 
@@ -667,6 +666,14 @@ void R_InitBuffer(int width, int height)
     }
 }
 
+
+// [PN] Refresh cached row pointers after the async upload swapped I_VideoBuffer.
+void R_UpdateViewBuffer (void)
+{
+    for (int i = 0; i < viewheight; i++)
+        ylookup[i] = I_VideoBuffer + (i + viewwindowy);
+}
+
 // -----------------------------------------------------------------------------
 // [JN] Replaced Hexen's original R_DrawViewBorder and R_DrawTopBorder
 // functions with Doom's implementation to improve performance and avoid
@@ -781,101 +788,86 @@ void R_DrawViewBorder(void)
     }
 }
 
+// [PN] Hexen sky column: same pal_color blit as the direct path; dc_source is
+// layer 1, dc_brightmap is layer 2 (double sky) or NULL.
+
+void R_DrawSkyColumn (void)
+{
+    int count = dc_yh - dc_yl;
+    if (count < 0)
+        return;
+
+    const byte *const source = dc_source;
+    const byte *const source2 = dc_brightmap;
+    const fixed_t fracstep = dc_iscale;
+    fixed_t frac = dc_texturemid;
+    const int skyheight = dc_texheight;
+    pixel_t *dest = ylookup[dc_yl] + columnofs[flipviewwidth[dc_x]];
+    int heightmask;
+
+    if (skyheight & (skyheight - 1))
+    {
+        heightmask = skyheight << FRACBITS;
+
+        if (frac < 0)
+            while ((frac += heightmask) < 0);
+        else
+            while (frac >= heightmask)
+                frac -= heightmask;
+
+        do
+        {
+            if (source2 != NULL)
+            {
+                if (source[frac >> FRACBITS])
+                    *dest = pal_color[source[frac >> FRACBITS]];
+                else
+                    *dest = pal_color[source2[frac >> FRACBITS]];
+            }
+            else
+            {
+                *dest = pal_color[source[frac >> FRACBITS]];
+            }
+
+            dest++;
+            if ((frac += fracstep) >= heightmask)
+                frac -= heightmask;
+        } while (count--);
+    }
+    else
+    {
+        heightmask = skyheight - 1;
+
+        do
+        {
+            if (source2 != NULL)
+            {
+                if (source[(frac >> FRACBITS) & heightmask])
+                    *dest = pal_color[source[(frac >> FRACBITS) & heightmask]];
+                else
+                    *dest = pal_color[source2[(frac >> FRACBITS) & heightmask]];
+            }
+            else
+            {
+                *dest = pal_color[source[(frac >> FRACBITS) & heightmask]];
+            }
+
+            dest++;
+            frac += fracstep;
+        } while (count--);
+    }
+}
+
 // -----------------------------------------------------------------------------
-// Threaded rasterization
-// [PN] The wall, sky and plane passes call these instead of the column and span
-// drawers. Everything the drawers need is captured here, the actual pixels
-// are filled by R_DrawQueued(), in parallel when Render Threads is set.
+// R_QueueColumn
+// [PN] Shared immediate wall column wrapper. The full-view sprite/subsector
+// collection pass only advances clipping state and skips rasterization.
 // -----------------------------------------------------------------------------
 
 void R_QueueColumn (void)
 {
-    i_drawcmd_t cmd;
+    if (r_slab_dry)
+        return;
 
-    cmd.func = colfunc;
-    cmd.kind = I_DRAW_COLUMN;
-    cmd.x1 = dc_x;
-    cmd.x2 = dc_yh;
-    cmd.y = dc_yl;
-    cmd.source = dc_source;
-    cmd.colormap0 = dc_colormap[0];
-    cmd.colormap1 = dc_colormap[1];
-    cmd.brightmap = dc_brightmap;
-    cmd.translation = dc_translation;
-    cmd.iscale = dc_iscale;
-    cmd.texturemid = dc_texturemid;
-    cmd.texheight = dc_texheight;
-    cmd.xfrac = cmd.yfrac = cmd.xstep = cmd.ystep = 0;
-
-    I_ThreadsAddColumn(&cmd);
-}
-
-void R_QueueSpan (void)
-{
-    i_drawcmd_t cmd;
-
-    cmd.func = spanfunc;
-    cmd.kind = I_DRAW_SPAN;
-    cmd.x1 = ds_x1;
-    cmd.x2 = ds_x2;
-    cmd.y = ds_y;
-    cmd.source = ds_source;
-    cmd.colormap0 = ds_colormap;
-    cmd.colormap1 = NULL;
-    cmd.brightmap = NULL;
-    cmd.translation = NULL;
-    cmd.iscale = cmd.texturemid = 0;
-    cmd.texheight = 0;
-    cmd.xfrac = ds_xfrac;
-    cmd.yfrac = ds_yfrac;
-    cmd.xstep = ds_xstep;
-    cmd.ystep = ds_ystep;
-
-    I_ThreadsAddSpan(&cmd);
-}
-
-// -----------------------------------------------------------------------------
-// R_ApplyQueued
-//  [PN] Runs one recorded command in the current thread.
-// -----------------------------------------------------------------------------
-
-static void R_ApplyQueued (const i_drawcmd_t *const cmd, const int x1, const int x2)
-{
-    if (cmd->kind == I_DRAW_COLUMN)
-    {
-        dc_x = cmd->x1;
-        dc_yl = cmd->y;
-        dc_yh = cmd->x2;
-        dc_source = cmd->source;
-        dc_colormap[0] = (lighttable_t *)cmd->colormap0;
-        dc_colormap[1] = (lighttable_t *)cmd->colormap1;
-        dc_brightmap = cmd->brightmap;
-        dc_translation = cmd->translation;
-        dc_iscale = cmd->iscale;
-        dc_texturemid = cmd->texturemid;
-        dc_texheight = cmd->texheight;
-
-        cmd->func();
-    }
-    else
-    {
-        const int dx = x1 - cmd->x1;
-
-        ds_x1 = x1;
-        ds_x2 = x2;
-        ds_y = cmd->y;
-        ds_source = cmd->source;
-        ds_colormap = (lighttable_t *)cmd->colormap0;
-        ds_xstep = cmd->xstep;
-        ds_ystep = cmd->ystep;
-        ds_xfrac = cmd->xfrac + (fixed_t)((int64_t)dx * cmd->xstep);
-        ds_yfrac = cmd->yfrac + (fixed_t)((int64_t)dx * cmd->ystep);
-
-        cmd->func();
-    }
-}
-
-void R_DrawQueued (void)
-{
-    I_ThreadsReplay(R_ApplyQueued);
+    colfunc();
 }

@@ -208,9 +208,9 @@ typedef struct
 
 typedef pixel_t lighttable_t;      // this could be wider for >8 bit display
 
-extern size_t  maxopenings;         // [JN] 32-bit integer maths
-extern int    *lastopening;
-extern int    *openings;
+extern R_TLS size_t  maxopenings;         // [JN] 32-bit integer maths
+extern R_TLS int    *lastopening;
+extern R_TLS int    *openings;
 
 typedef struct visplane_s
 {
@@ -236,6 +236,8 @@ typedef struct drawseg_s
     int x1, x2;
     fixed_t scale1, scale2;
     int64_t scalestep;
+    int64_t slab_scale0;        // [PN] exact 20-bit scale at ds->x1 for slab masked columns
+    fixed_t clipscale1, clipscale2; // [PN] wall-edge scales for load-balanced sprite clipping
     int silhouette;             // 0=none, 1=bottom, 2=top, 3=both
     fixed_t bsilheight;         // don't clip sprites above this
     fixed_t tsilheight;         // don't clip sprites below this
@@ -283,7 +285,7 @@ typedef struct vissprite_s
 } vissprite_t;
 
 
-extern visplane_t *floorplane, *ceilingplane;
+extern R_TLS visplane_t *floorplane, *ceilingplane;
 
 // Sprites are patches with a special naming convention so they can be 
 // recognized by R_InitSprites.  The sprite and frame specified by a 
@@ -304,6 +306,7 @@ typedef struct
 {
     int numframes;
     spriteframe_t *spriteframes;
+    fixed_t maxradius;          // [PN] widest visual half-extent of any frame
 } spritedef_t;
 
 extern spritedef_t *sprites;
@@ -355,8 +358,8 @@ extern int viewangletox[FINEANGLES / 2];
 extern angle_t xtoviewangle[MAXWIDTH + 1];
 extern angle_t  linearskyangle[MAXWIDTH+1];
 
-extern fixed_t rw_distance;
-extern angle_t rw_normalangle;
+extern R_TLS fixed_t rw_distance;
+extern R_TLS angle_t rw_normalangle;
 
 //
 // R_main.c
@@ -390,7 +393,7 @@ extern fixed_t viewcos, viewsin;
 
 extern int detailshift;         // 0 = high, 1 = low
 
-extern void (*colfunc) (void);
+extern R_TLS void (*colfunc) (void);
 extern void (*basecolfunc) (void);
 extern void (*tlcolfunc) (void);
 extern void (*tladdcolfunc) (void);
@@ -410,6 +413,7 @@ fixed_t R_PointToDist(fixed_t x, fixed_t y);
 subsector_t *R_PointInSubsector(fixed_t x, fixed_t y);
 void R_AddPointToBox(int x, int y, fixed_t * box);
 void R_ExecuteSetViewSize(void);
+extern void R_UpdateViewBuffer (void); // [PN] async upload surface swap
 void R_InitLightTables(void);
 
 inline static fixed_t LerpFixed(fixed_t oldvalue, fixed_t newvalue)
@@ -461,16 +465,30 @@ extern const byte   nobrightmap[256];
 //
 // R_bsp.c
 //
-extern seg_t *curline;
-extern side_t *sidedef;
-extern line_t *linedef;
-extern sector_t *frontsector, *backsector;
+// [PN] Column-slab render contexts: per-thread traversal/render state.
+extern R_TLS int r_slab_active;
+extern R_TLS int r_slab_start;
+extern R_TLS int r_slab_end;
+extern int r_slab_wall_edges;
 
-extern byte solidcol[MAXWIDTH];
+extern void R_BspResetLineCache (void);
+extern byte R_GetLineFlags (line_t *line_def);
+extern void R_SlabPinFlats (void);
+extern void R_SlabPinSprites (void);
+extern void R_SlabPinPatchHeights (void);
+extern int  R_SectorVisited (const sector_t *sec);
+extern void R_MarkSectorVisited (sector_t *sec);
 
-extern drawseg_t *drawsegs;
-extern drawseg_t *ds_p;
-extern unsigned   maxdrawsegs;
+extern R_TLS seg_t *curline;
+extern R_TLS side_t *sidedef;
+extern R_TLS line_t *linedef;
+extern R_TLS sector_t *frontsector, *backsector;
+
+extern R_TLS byte *solidcol;
+
+extern R_TLS drawseg_t *drawsegs;
+extern R_TLS drawseg_t *ds_p;
+extern R_TLS unsigned   maxdrawsegs;
 
 extern lighttable_t **hscalelight, **vscalelight, **dscalelight;
 
@@ -485,11 +503,11 @@ void R_RenderBSPNode(int bspnum);
 // R_segs.c
 //
 extern angle_t rw_angle1;           // angle to line origin
-extern lighttable_t **walllights;
+extern R_TLS lighttable_t **walllights;
 
 
 void R_RenderMaskedSegRange(const drawseg_t *const ds, int x1, int x2);
-extern void R_StoreWallRange (int start, int stop);
+extern void R_StoreWallRange (int start, int stop, int wallstart, int wallstop);
 
 
 //
@@ -500,8 +518,8 @@ extern planefunction_t floorfunc, ceilingfunc;
 
 extern int skyflatnum;
 
-extern int floorclip[MAXWIDTH];   // [crispy] 32-bit integer math
-extern int ceilingclip[MAXWIDTH]; // [crispy] 32-bit integer math
+extern R_TLS int *floorclip;   // [crispy] 32-bit integer math
+extern R_TLS int *ceilingclip; // [crispy] 32-bit integer math
 
 extern fixed_t *yslope;
 extern fixed_t distscale[MAXWIDTH];
@@ -539,6 +557,18 @@ extern int *texturetranslation; // for global animation
 
 extern int firstspritelump, lastspritelump, numspritelumps;
 
+// [PN] Cached column lookup for the wall loop.
+typedef struct
+{
+    const unsigned *columnofs;
+    const byte     *base;
+    int             width;
+    int             mask;
+    int             texnum;
+} r_columnmap_t;
+
+extern void R_InitColumnMap (int tex, r_columnmap_t *map);
+
 byte *R_GetColumn(int tex, int col);
 byte *R_GetColumnMod (int tex, int col);
 void R_InitData(void);
@@ -557,20 +587,25 @@ extern int negonearray[MAXWIDTH];       // [crispy] 32-bit integer math
 extern int screenheightarray[MAXWIDTH]; // [crispy] 32-bit integer math
 
 // vars for R_DrawMaskedColumn
-extern int *mfloorclip;   // [crispy] 32-bit integer math
-extern int *mceilingclip; // [crispy] 32-bit integer math
+extern R_TLS int *mfloorclip;   // [crispy] 32-bit integer math
+extern R_TLS int *mceilingclip; // [crispy] 32-bit integer math
 extern R_TLS fixed_t spryscale;
 extern R_TLS int64_t sprtopscreen;
 
 extern fixed_t pspritescale, pspriteiscale;
 
 extern void R_DrawMaskedColumn (const column_t *const column, signed int baseclip);
+extern void R_DrawMaskedColumnClipped (const column_t *const column,
+                                       const int floor_clip, const int ceiling_clip,
+                                       const signed int baseclip, void (*drawfunc)(void));
 extern void R_ResetSprunState (void);
 
 
 extern void R_AddSprites(const sector_t *const sec);
 extern void R_NearbySprites (void);
+extern void R_EnsureSectMobjs (void);
 void R_AddPSprites(void);
+void R_DrawPlayerSprites(void);
 void R_DrawSprites(void);
 void R_InitSprites(const char **namelist);
 void R_ClearSprites(void);
@@ -621,14 +656,13 @@ void R_DrawSpanLow(void);
 void R_InitBuffer(int width, int height);
 void R_InitTranslationTables(void);
 void R_QueueColumn (void);
-void R_QueueSpan (void);
-void R_DrawQueued (void);
 
 // -----------------------------------------------------------------------------
 // R_SWIRL
 // -----------------------------------------------------------------------------
 
 extern void  R_PrecomputeSwirlFlat (const int flatnum, const int effect);
+extern void  R_PrecomputeSwirlFlats (void);
 extern byte *R_SwirlingFlat (int flatnum);
 extern byte *R_WarpingFlat1 (int flatnum);
 extern byte *R_WarpingFlat2 (int flatnum);

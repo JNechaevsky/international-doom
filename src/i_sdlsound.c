@@ -35,6 +35,7 @@
 #include "deh_str.h"
 #include "i_sound.h"
 #include "i_system.h"
+#include "i_threads.h"
 #include "i_swap.h"
 #include "m_argv.h"
 #include "m_misc.h"
@@ -407,22 +408,30 @@ static int SRC_ConversionMode(void)
 //   samplerate --> mixer_freq
 // Returns number of clipped samples.
 // DWF 2008-02-10 with cleanups by Simon Howard.
-int retn;  // [JN] Exernalized, purely to shutup compiler warning.
+//
+// [PN] ResampleSoundData_SRC() only computes a buffer (safe on worker threads);
+// CommitSoundData_SRC() publishes to the shared sound list on the main thread.
 
-static boolean ExpandSoundData_SRC(sfxinfo_t *sfxinfo,
-                                   byte *data,
-                                   int samplerate,
-                                   int bits,
-                                   int length)
+typedef struct
+{
+    byte    *data;
+    uint32_t length;
+    uint32_t clipped;
+} src_result_t;
+
+static void ResampleSoundData_SRC(const byte *data,
+                                  int samplerate,
+                                  int bits,
+                                  int length,
+                                  src_result_t *result)
 {
     SRC_DATA src_data;
     float *data_in;
-    uint32_t i, abuf_index=0, clipped=0;
+    uint32_t i, abuf_index=0;
 //    uint32_t alen;
     int16_t *expanded;
-    allocated_sound_t *snd;
-    Mix_Chunk *chunk;
     uint32_t samplecount = length / (bits / 8);
+    int src_error;
 
     src_data.input_frames = samplecount;
     data_in = malloc(samplecount * sizeof(float));
@@ -458,22 +467,18 @@ static boolean ExpandSoundData_SRC(sfxinfo_t *sfxinfo,
 
     // Do the sound conversion
 
-    retn = src_simple(&src_data, SRC_ConversionMode(), 1);
-    assert(retn == 0);
+    src_error = src_simple(&src_data, SRC_ConversionMode(), 1);
+    assert(src_error == 0);
+    (void) src_error;
 
-    // Allocate the new chunk.
 
-//    alen = src_data.output_frames_gen * 4;
+    result->length = src_data.output_frames_gen * 4;
+    result->clipped = 0;
+    result->data = malloc(result->length > 0 ? result->length : 1);
 
-    snd = AllocateSound(sfxinfo, src_data.output_frames_gen * 4);
+    assert(result->data != NULL);
 
-    if (snd == NULL)
-    {
-        return false;
-    }
-
-    chunk = &snd->chunk;
-    expanded = (int16_t *) chunk->abuf;
+    expanded = (int16_t *) result->data;
 
     // Convert the result back into 16-bit integers.
 
@@ -508,12 +513,12 @@ static boolean ExpandSoundData_SRC(sfxinfo_t *sfxinfo,
         if (cvtval_i < -INT16_MAX)
         {
             cvtval_i = -INT16_MAX;
-            ++clipped;
+            ++result->clipped;
         }
         else if (cvtval_i > INT16_MAX)
         {
             cvtval_i = INT16_MAX;
-            ++clipped;
+            ++result->clipped;
         }
 
         // Left and right channels
@@ -524,15 +529,45 @@ static boolean ExpandSoundData_SRC(sfxinfo_t *sfxinfo,
 
     free(data_in);
     free(src_data.data_out);
+}
 
-    if (clipped > 0)
+static boolean CommitSoundData_SRC(sfxinfo_t *sfxinfo, const src_result_t *result)
+{
+    allocated_sound_t *snd = AllocateSound(sfxinfo, result->length);
+    Mix_Chunk *chunk;
+
+    if (snd == NULL)
+    {
+        return false;
+    }
+
+    chunk = &snd->chunk;
+    memcpy(chunk->abuf, result->data, result->length);
+
+    if (result->clipped > 0)
     {
         fprintf(stderr, "Sound '%s': clipped %u samples (%0.2f %%)\n", 
-                        sfxinfo->name, clipped,
-                        400.0 * clipped / chunk->alen);
+                        sfxinfo->name, result->clipped,
+                        400.0 * result->clipped / chunk->alen);
     }
 
     return true;
+}
+
+static boolean ExpandSoundData_SRC(sfxinfo_t *sfxinfo,
+                                   byte *data,
+                                   int samplerate,
+                                   int bits,
+                                   int length)
+{
+    src_result_t result;
+    boolean ok;
+
+    ResampleSoundData_SRC(data, samplerate, bits, length, &result);
+    ok = CommitSoundData_SRC(sfxinfo, &result);
+    free(result.data);
+
+    return ok;
 }
 
 #endif
@@ -743,10 +778,19 @@ static boolean ExpandSoundData_SDL(sfxinfo_t *sfxinfo,
     return true;
 }
 
-// Load and convert a sound effect
-// Returns true if successful
+// [PN] Load and parse a sound lump; it stays cached in the zone (PU_STATIC).
+// Split from CacheSFX() so zone work stays on the main thread.
 
-static boolean CacheSFX(sfxinfo_t *sfxinfo)
+typedef struct
+{
+    byte *data;
+    int   samplerate;
+    int   bits;
+    int   length;
+    int   lumpnum;
+} sound_source_t;
+
+static boolean PrepareSoundSource(sfxinfo_t *sfxinfo, sound_source_t *src)
 {
     int lumpnum;
     unsigned int lumplen;
@@ -836,9 +880,28 @@ static boolean CacheSFX(sfxinfo_t *sfxinfo)
         return false;
     }
 
+    src->data = data + 8;
+    src->samplerate = samplerate;
+    src->bits = (int)bits;
+    src->length = (int)length;
+    src->lumpnum = lumpnum;
+
+    return true;
+}
+
+// Load and convert a sound effect
+// Returns true if successful
+
+static boolean CacheSFX(sfxinfo_t *sfxinfo)
+{
+    sound_source_t src;
+
+    if (!PrepareSoundSource(sfxinfo, &src))
+        return false;
+
     // Sample rate conversion
 
-    if (!ExpandSoundData(sfxinfo, data + 8, samplerate, bits, length))
+    if (!ExpandSoundData(sfxinfo, src.data, src.samplerate, src.bits, src.length))
     {
         return false;
     }
@@ -857,7 +920,7 @@ static boolean CacheSFX(sfxinfo_t *sfxinfo)
 
     // don't need the original lump any more
   
-    W_ReleaseLumpNum(lumpnum);
+    W_ReleaseLumpNum(src.lumpnum);
 
     return true;
 }
@@ -886,6 +949,45 @@ static void GetSfxLumpName(sfxinfo_t *sfx, char *buf, size_t buf_len)
 
 // Preload all the sound effects - stops nasty ingame freezes
 
+#ifdef HAVE_LIBSAMPLERATE
+
+// [PN] One precache job; each resamples only its own source into its own result.
+typedef struct
+{
+    sfxinfo_t      *sfxinfo;
+    sound_source_t  src;
+    src_result_t    result;
+} precache_job_t;
+
+// [PN] Longest jobs first so one long sound cannot stretch the parallel tail.
+static int PrecacheJobCompare(const void *a, const void *b)
+{
+    const precache_job_t *const ja = *(const precache_job_t *const *)a;
+    const precache_job_t *const jb = *(const precache_job_t *const *)b;
+
+    if (ja->src.length < jb->src.length)
+        return 1;
+    if (ja->src.length > jb->src.length)
+        return -1;
+
+    return 0;
+}
+
+static void PrecacheResampleRange(void *userdata, int start, int end)
+{
+    precache_job_t *const *const order = (precache_job_t *const *)userdata;
+
+    for (int i = start; i < end; i++)
+    {
+        precache_job_t *const job = order[i];
+
+        ResampleSoundData_SRC(job->src.data, job->src.samplerate,
+                              job->src.bits, job->src.length, &job->result);
+    }
+}
+
+#endif
+
 static void I_SDL_PrecacheSounds(sfxinfo_t *sounds, int num_sounds)
 {
     char namebuf[9];
@@ -899,26 +1001,89 @@ static void I_SDL_PrecacheSounds(sfxinfo_t *sounds, int num_sounds)
 
     printf("I_SDL_PrecacheSounds: Precaching all sound effects - [");
 
-    for (i=0; i<num_sounds; ++i)
+#ifdef HAVE_LIBSAMPLERATE
+    if (ExpandSoundData == ExpandSoundData_SRC)
     {
-        if ((i % 6) == 0)
+        // [PN] Resampling runs on the worker pool; lump cache/zone allocator,
+        // the sound list and clipping warnings stay on the main thread.
+        precache_job_t *jobs;
+        int numjobs = 0;
+
+        jobs = calloc((size_t)(num_sounds > 0 ? num_sounds : 1), sizeof(*jobs));
+
+        if (jobs == NULL)
+            I_Error("I_SDL_PrecacheSounds: out of memory");
+
+        for (i = 0; i < num_sounds; ++i)
         {
-            printf(".");
-            fflush(stdout);
+            if ((i % 6) == 0)
+            {
+                printf(".");
+                fflush(stdout);
+            }
+
+            GetSfxLumpName(&sounds[i], namebuf, sizeof(namebuf));
+
+            sounds[i].lumpnum = W_CheckNumForName(namebuf);
+
+            if (sounds[i].lumpnum != -1
+             && PrepareSoundSource(&sounds[i], &jobs[numjobs].src))
+            {
+                jobs[numjobs++].sfxinfo = &sounds[i];
+            }
         }
 
-        GetSfxLumpName(&sounds[i], namebuf, sizeof(namebuf));
-
-        sounds[i].lumpnum = W_CheckNumForName(namebuf);
-
-        if (sounds[i].lumpnum != -1)
+        if (numjobs > 0)
         {
-            CacheSFX(&sounds[i]);
+            precache_job_t **order = malloc((size_t)numjobs * sizeof(*order));
+
+            if (order == NULL)
+                I_Error("I_SDL_PrecacheSounds: out of memory");
+
+            for (i = 0; i < numjobs; ++i)
+                order[i] = &jobs[i];
+
+            qsort(order, (size_t)numjobs, sizeof(*order), PrecacheJobCompare);
+            I_ThreadsRunRange(numjobs, 1, PrecacheResampleRange, order);
+            free(order);
+        }
+
+        for (i = 0; i < numjobs; ++i)
+        {
+            precache_job_t *const job = &jobs[i];
+
+            if (CommitSoundData_SRC(job->sfxinfo, &job->result))
+                W_ReleaseLumpNum(job->src.lumpnum);
+
+            free(job->result.data);
+        }
+
+        free(jobs);
+    }
+    else
+#endif
+    {
+        for (i=0; i<num_sounds; ++i)
+        {
+            if ((i % 6) == 0)
+            {
+                printf(".");
+                fflush(stdout);
+            }
+
+            GetSfxLumpName(&sounds[i], namebuf, sizeof(namebuf));
+
+            sounds[i].lumpnum = W_CheckNumForName(namebuf);
+
+            if (sounds[i].lumpnum != -1)
+            {
+                CacheSFX(&sounds[i]);
+            }
         }
     }
 
     printf("]\n");
-    
+
     precached = true;
 }
 

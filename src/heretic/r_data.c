@@ -522,6 +522,23 @@ byte *R_GetColumn (int tex, int col)
     return texturecomposite2[tex] + ofs;
 }
 
+// [PN] R_InitColumnMap: resolve per-texture column data once (wall loop hot path).
+
+void R_InitColumnMap (int tex, r_columnmap_t *const map)
+{
+    map->texnum = tex;
+    map->width = texturewidth[tex];
+    map->mask = texturewidthmask[tex];
+
+    if (texturecomposite2[tex] == NULL)
+    {
+        R_GetColumn(tex, 0);
+    }
+
+    map->columnofs = texturecolumnofs2[tex];
+    map->base = texturecomposite2[tex];
+}
+
 // -----------------------------------------------------------------------------
 // R_GetColumnMod
 //  [crispy] wrapping column getter function for composited translucent mid-textures on 2S walls
@@ -1388,8 +1405,35 @@ void R_InitData (void)
 // [crispy] Used to grab actual height of sky textures
 // -----------------------------------------------------------------------------
 
+// [PN] Slab contexts: cache first-patch heights on main so sky prep never enters the zone.
+static int *slab_patch0_height;
+static int  slab_patch0_num;
+
+void R_SlabPinPatchHeights (void)
+{
+    if (slab_patch0_height != NULL && slab_patch0_num == numtextures)
+    {
+        return;
+    }
+
+    slab_patch0_height = I_Realloc(slab_patch0_height, (size_t)numtextures * sizeof(*slab_patch0_height));
+
+    for (int i = 0 ; i < numtextures ; i++)
+    {
+        slab_patch0_height[i] = R_GetPatchHeight(i, 0);
+    }
+
+    slab_patch0_num = numtextures;
+}
+
 int R_GetPatchHeight (int texture_num, int patch_index)
 {
+    if (r_slab_active && patch_index == 0 && slab_patch0_height != NULL
+    && texture_num >= 0 && texture_num < slab_patch0_num)
+    {
+        return slab_patch0_height[texture_num];
+    }
+
     texpatch_t *texpatch = &textures[texture_num]->patches[patch_index];
     patch_t *patch = W_CacheLumpNum(texpatch->patch, PU_CACHE);
 

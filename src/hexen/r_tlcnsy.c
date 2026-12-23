@@ -50,36 +50,100 @@ void R_DrawTLColumn (void)
     {
         const int step = 2;
         const fixed_t fracstep = dc_iscale * step;
-
-        // Compute one pixel, write it to two vertical lines
-        while (y_start < y_end)
+        if (truecolor_blend && !vis_brightmaps)
         {
-            const unsigned s = sourcebase[frac >> FRACBITS];
-            const pixel_t bg = *dest;
-            const pixel_t fg = brightmap[s] ? colormap1[s] : colormap0[s];
-            const pixel_t blended = truecolor_blend ? I_BlendOver96_32(bg, fg)
-                                                    : I_BlendOver96_8(bg, fg);
+            // [PN] No brightmaps: colormap1 is never selected, skip the
+            // per-pixel mask lookup/branch in this overlay loop.
+            while (y_start < y_end)
+            {
+                const unsigned s = sourcebase[frac >> FRACBITS];
+                const pixel_t blended = I_BlendOver96_32(*dest, colormap0[s]);
 
-            // Write two pixels (current and next line)
-            dest[0] = blended;
-            dest[1] = blended;
-
-            // Move to next pair
-            dest    += step;
-            frac    += fracstep;
-            y_start += step;
+                dest[0] = blended;
+                dest[1] = blended;
+                dest    += step;
+                frac    += fracstep;
+                y_start += step;
+            }
+            if (y_start == y_end)
+            {
+                const unsigned s = sourcebase[frac >> FRACBITS];
+                dest[0] = I_BlendOver96_32(*dest, colormap0[s]);
+            }
         }
-
-        // Handle final odd line
-        if (y_start == y_end)
+        else if (!truecolor_blend && !vis_brightmaps)
         {
-            const unsigned s = sourcebase[frac >> FRACBITS];
-            const pixel_t bg = *dest;
-            const pixel_t fg = brightmap[s] ? colormap1[s] : colormap0[s];
-            const pixel_t blended = truecolor_blend ? I_BlendOver96_32(bg, fg)
-                                                    : I_BlendOver96_8(bg, fg);
+            // [PN] Original (paletted) renderer: no brightmap lookup and no
+            // per-pixel blend-mode selection in the hot loop. Two source pixels
+            // per iteration give the out-of-order engine independent blends to
+            // overlap.
+            while (y_start + 2 < y_end)
+            {
+                const unsigned s0 = sourcebase[frac >> FRACBITS];
+                const unsigned s1 = sourcebase[(frac + fracstep) >> FRACBITS];
+                const pixel_t blended0 = I_BlendOver96_8(*dest, colormap0[s0]);
+                const pixel_t blended1 = I_BlendOver96_8(*(dest + 2), colormap0[s1]);
 
-            dest[0] = blended;
+                dest[0] = blended0;
+                dest[1] = blended0;
+                dest[2] = blended1;
+                dest[3] = blended1;
+
+                dest    += step * 2;
+                frac    += fracstep * 2;
+                y_start += step * 2;
+            }
+            while (y_start < y_end)
+            {
+                const unsigned s = sourcebase[frac >> FRACBITS];
+                const pixel_t blended = I_BlendOver96_8(*dest, colormap0[s]);
+
+                dest[0] = blended;
+                dest[1] = blended;
+
+                dest    += step;
+                frac    += fracstep;
+                y_start += step;
+            }
+            if (y_start == y_end)
+            {
+                const unsigned s = sourcebase[frac >> FRACBITS];
+                dest[0] = I_BlendOver96_8(*dest, colormap0[s]);
+            }
+        }
+        else
+        {
+            // Compute one pixel, write it to two vertical lines
+            while (y_start < y_end)
+            {
+                const unsigned s = sourcebase[frac >> FRACBITS];
+                const pixel_t bg = *dest;
+                const pixel_t fg = brightmap[s] ? colormap1[s] : colormap0[s];
+                const pixel_t blended = truecolor_blend ? I_BlendOver96_32(bg, fg)
+                                                        : I_BlendOver96_8(bg, fg);
+
+                // Write two pixels (current and next line)
+                dest[0] = blended;
+                dest[1] = blended;
+
+                // Move to next pair
+                dest    += step;
+                frac    += fracstep;
+                y_start += step;
+            }
+
+            // Handle final odd line
+            if (y_start == y_end)
+            {
+                const unsigned s = sourcebase[frac >> FRACBITS];
+                const pixel_t bg = *dest;
+                const pixel_t fg = brightmap[s] ? colormap1[s] : colormap0[s];
+                const pixel_t blended = truecolor_blend ? I_BlendOver96_32(bg, fg)
+                                                        : I_BlendOver96_8(bg, fg);
+
+                dest[0] = blended;
+            }
+
         }
     }
     else // No vertical duplication in 1× mode
@@ -227,36 +291,60 @@ void R_DrawAltTLColumn (void)
     {
         const int step = 2;
         const fixed_t fracstep = dc_iscale * step;
-
-        // Compute one pixel, write it to two vertical lines
-        while (y_start < y_end)
+        if (truecolor_blend && !vis_brightmaps)
         {
-            const unsigned s = sourcebase[frac >> FRACBITS];
-            const pixel_t bg = *dest;
-            const pixel_t fg = brightmap[s] ? colormap1[s] : colormap0[s];
-            const pixel_t blended = truecolor_blend ? I_BlendOver142_32(bg, fg)
-                                                    : I_BlendOver142_8(bg, fg);
+            // [PN] No brightmaps: colormap1 is never selected, skip the
+            // per-pixel mask lookup/branch in this overlay loop.
+            while (y_start < y_end)
+            {
+                const unsigned s = sourcebase[frac >> FRACBITS];
+                const pixel_t blended = I_BlendOver142_32(*dest, colormap0[s]);
 
-            // Write two pixels (current and next line)
-            dest[0] = blended;
-            dest[1] = blended;
-
-            // Move to next pair
-            dest    += step;
-            frac    += fracstep;
-            y_start += step;
+                dest[0] = blended;
+                dest[1] = blended;
+                dest    += step;
+                frac    += fracstep;
+                y_start += step;
+            }
+            if (y_start == y_end)
+            {
+                const unsigned s = sourcebase[frac >> FRACBITS];
+                dest[0] = I_BlendOver142_32(*dest, colormap0[s]);
+            }
         }
-
-        // Handle final odd line
-        if (y_start == y_end)
+        else
         {
-            const unsigned s = sourcebase[frac >> FRACBITS];
-            const pixel_t bg = *dest;
-            const pixel_t fg = brightmap[s] ? colormap1[s] : colormap0[s];
-            const pixel_t blended = truecolor_blend ? I_BlendOver142_32(bg, fg)
-                                                    : I_BlendOver142_8(bg, fg);
+            // Compute one pixel, write it to two vertical lines
+            while (y_start < y_end)
+            {
+                const unsigned s = sourcebase[frac >> FRACBITS];
+                const pixel_t bg = *dest;
+                const pixel_t fg = brightmap[s] ? colormap1[s] : colormap0[s];
+                const pixel_t blended = truecolor_blend ? I_BlendOver142_32(bg, fg)
+                                                        : I_BlendOver142_8(bg, fg);
 
-            dest[0] = blended;
+                // Write two pixels (current and next line)
+                dest[0] = blended;
+                dest[1] = blended;
+
+                // Move to next pair
+                dest    += step;
+                frac    += fracstep;
+                y_start += step;
+            }
+
+            // Handle final odd line
+            if (y_start == y_end)
+            {
+                const unsigned s = sourcebase[frac >> FRACBITS];
+                const pixel_t bg = *dest;
+                const pixel_t fg = brightmap[s] ? colormap1[s] : colormap0[s];
+                const pixel_t blended = truecolor_blend ? I_BlendOver142_32(bg, fg)
+                                                        : I_BlendOver142_8(bg, fg);
+
+                dest[0] = blended;
+            }
+
         }
     }
     else // No vertical duplication in 1× mode
@@ -404,36 +492,60 @@ void R_DrawTLAddColumn (void)
     {
         const int step = 2;
         const fixed_t fracstep = dc_iscale * step;
-
-        // Compute one pixel, write it to two vertical lines
-        while (y_start < y_end)
+        if (truecolor_blend && !vis_brightmaps)
         {
-            const unsigned s = sourcebase[frac >> FRACBITS];
-            const pixel_t bg = *dest;
-            const pixel_t fg = brightmap[s] ? colormap1[s] : colormap0[s];
-            const pixel_t blended = truecolor_blend ? I_BlendAdd_32(bg, fg)
-                                                    : I_BlendAdd_8(bg, fg);
+            // [PN] No brightmaps: colormap1 is never selected, skip the
+            // per-pixel mask lookup/branch in this overlay loop.
+            while (y_start < y_end)
+            {
+                const unsigned s = sourcebase[frac >> FRACBITS];
+                const pixel_t blended = I_BlendAdd_32(*dest, colormap0[s]);
 
-            // Write two pixels (current and next line)
-            dest[0] = blended;
-            dest[1] = blended;
-
-            // Move to next pair
-            dest    += step;
-            frac    += fracstep;
-            y_start += step;
+                dest[0] = blended;
+                dest[1] = blended;
+                dest    += step;
+                frac    += fracstep;
+                y_start += step;
+            }
+            if (y_start == y_end)
+            {
+                const unsigned s = sourcebase[frac >> FRACBITS];
+                dest[0] = I_BlendAdd_32(*dest, colormap0[s]);
+            }
         }
-
-        // Handle final odd line
-        if (y_start == y_end)
+        else
         {
-            const unsigned s = sourcebase[frac >> FRACBITS];
-            const pixel_t bg = *dest;
-            const pixel_t fg = brightmap[s] ? colormap1[s] : colormap0[s];
-            const pixel_t blended = truecolor_blend ? I_BlendAdd_32(bg, fg)
-                                                    : I_BlendAdd_8(bg, fg);
+            // Compute one pixel, write it to two vertical lines
+            while (y_start < y_end)
+            {
+                const unsigned s = sourcebase[frac >> FRACBITS];
+                const pixel_t bg = *dest;
+                const pixel_t fg = brightmap[s] ? colormap1[s] : colormap0[s];
+                const pixel_t blended = truecolor_blend ? I_BlendAdd_32(bg, fg)
+                                                        : I_BlendAdd_8(bg, fg);
 
-            dest[0] = blended;
+                // Write two pixels (current and next line)
+                dest[0] = blended;
+                dest[1] = blended;
+
+                // Move to next pair
+                dest    += step;
+                frac    += fracstep;
+                y_start += step;
+            }
+
+            // Handle final odd line
+            if (y_start == y_end)
+            {
+                const unsigned s = sourcebase[frac >> FRACBITS];
+                const pixel_t bg = *dest;
+                const pixel_t fg = brightmap[s] ? colormap1[s] : colormap0[s];
+                const pixel_t blended = truecolor_blend ? I_BlendAdd_32(bg, fg)
+                                                        : I_BlendAdd_8(bg, fg);
+
+                dest[0] = blended;
+            }
+
         }
     }
     else // No vertical duplication in 1× mode
@@ -580,36 +692,60 @@ void R_DrawTranslatedTLColumn (void)
     {
         const int step = 2;
         const fixed_t fracstep = dc_iscale * step;
-
-        // Compute one pixel, write it to two vertical lines
-        while (y_start < y_end)
+        if (truecolor_blend)
         {
-            const unsigned s = sourcebase[frac >> FRACBITS];
-            const pixel_t bg = *dest;
-            const pixel_t fg = colormap0[translation[s]];
-            const pixel_t blended = truecolor_blend ? I_BlendOver96_32(bg, fg)
-                                                    : I_BlendOver96_8(bg, fg);
+            // [PN] Fast path: hoist the truecolor selection; the
+            // translated colour is an L1 table lookup.
+            while (y_start < y_end)
+            {
+                const unsigned s = sourcebase[frac >> FRACBITS];
+                const pixel_t blended = I_BlendOver96_32(*dest, colormap0[translation[s]]);
 
-            // Write two pixels (current and next line)
-            dest[0] = blended;
-            dest[1] = blended;
-
-            // Move to next pair
-            dest    += step;
-            frac    += fracstep;
-            y_start += step;
+                dest[0] = blended;
+                dest[1] = blended;
+                dest    += step;
+                frac    += fracstep;
+                y_start += step;
+            }
+            if (y_start == y_end)
+            {
+                const unsigned s = sourcebase[frac >> FRACBITS];
+                dest[0] = I_BlendOver96_32(*dest, colormap0[translation[s]]);
+            }
         }
-
-        // Handle final odd line
-        if (y_start == y_end)
+        else
         {
-            const unsigned s = sourcebase[frac >> FRACBITS];
-            const pixel_t bg = *dest;
-            const pixel_t fg = colormap0[translation[s]];
-            const pixel_t blended = truecolor_blend ? I_BlendOver96_32(bg, fg)
-                                                    : I_BlendOver96_8(bg, fg);
+            // Compute one pixel, write it to two vertical lines
+            while (y_start < y_end)
+            {
+                const unsigned s = sourcebase[frac >> FRACBITS];
+                const pixel_t bg = *dest;
+                const pixel_t fg = colormap0[translation[s]];
+                const pixel_t blended = truecolor_blend ? I_BlendOver96_32(bg, fg)
+                                                        : I_BlendOver96_8(bg, fg);
 
-            dest[0] = blended;
+                // Write two pixels (current and next line)
+                dest[0] = blended;
+                dest[1] = blended;
+
+                // Move to next pair
+                dest    += step;
+                frac    += fracstep;
+                y_start += step;
+            }
+
+            // Handle final odd line
+            if (y_start == y_end)
+            {
+                const unsigned s = sourcebase[frac >> FRACBITS];
+                const pixel_t bg = *dest;
+                const pixel_t fg = colormap0[translation[s]];
+                const pixel_t blended = truecolor_blend ? I_BlendOver96_32(bg, fg)
+                                                        : I_BlendOver96_8(bg, fg);
+
+                dest[0] = blended;
+            }
+
         }
     }
     else // No vertical duplication in 1× mode
@@ -756,36 +892,60 @@ void R_DrawExtraTLColumn (void)
     {
         const int step = 2;
         const fixed_t fracstep = dc_iscale * step;
-
-        // Compute one pixel, write it to two vertical lines
-        while (y_start < y_end)
+        if (truecolor_blend && !vis_brightmaps)
         {
-            const unsigned s = sourcebase[frac >> FRACBITS];
-            const pixel_t bg = *dest;
-            const pixel_t fg = brightmap[s] ? colormap1[s] : colormap0[s];
-            const pixel_t blended = truecolor_blend ? I_BlendOver142_32(bg, fg)
-                                                    : I_BlendOver142_8(bg, fg);
+            // [PN] No brightmaps: colormap1 is never selected, skip the
+            // per-pixel mask lookup/branch in this overlay loop.
+            while (y_start < y_end)
+            {
+                const unsigned s = sourcebase[frac >> FRACBITS];
+                const pixel_t blended = I_BlendOver142_32(*dest, colormap0[s]);
 
-            // Write two pixels (current and next line)
-            dest[0] = blended;
-            dest[1] = blended;
-
-            // Move to next pair
-            dest    += step;
-            frac    += fracstep;
-            y_start += step;
+                dest[0] = blended;
+                dest[1] = blended;
+                dest    += step;
+                frac    += fracstep;
+                y_start += step;
+            }
+            if (y_start == y_end)
+            {
+                const unsigned s = sourcebase[frac >> FRACBITS];
+                dest[0] = I_BlendOver142_32(*dest, colormap0[s]);
+            }
         }
-
-        // Handle final odd line
-        if (y_start == y_end)
+        else
         {
-            const unsigned s = sourcebase[frac >> FRACBITS];
-            const pixel_t bg = *dest;
-            const pixel_t fg = brightmap[s] ? colormap1[s] : colormap0[s];
-            const pixel_t blended = truecolor_blend ? I_BlendOver142_32(bg, fg)
-                                                    : I_BlendOver142_8(bg, fg);
+            // Compute one pixel, write it to two vertical lines
+            while (y_start < y_end)
+            {
+                const unsigned s = sourcebase[frac >> FRACBITS];
+                const pixel_t bg = *dest;
+                const pixel_t fg = brightmap[s] ? colormap1[s] : colormap0[s];
+                const pixel_t blended = truecolor_blend ? I_BlendOver142_32(bg, fg)
+                                                        : I_BlendOver142_8(bg, fg);
 
-            dest[0] = blended;
+                // Write two pixels (current and next line)
+                dest[0] = blended;
+                dest[1] = blended;
+
+                // Move to next pair
+                dest    += step;
+                frac    += fracstep;
+                y_start += step;
+            }
+
+            // Handle final odd line
+            if (y_start == y_end)
+            {
+                const unsigned s = sourcebase[frac >> FRACBITS];
+                const pixel_t bg = *dest;
+                const pixel_t fg = brightmap[s] ? colormap1[s] : colormap0[s];
+                const pixel_t blended = truecolor_blend ? I_BlendOver142_32(bg, fg)
+                                                        : I_BlendOver142_8(bg, fg);
+
+                dest[0] = blended;
+            }
+
         }
     }
     else // No vertical duplication in 1× mode

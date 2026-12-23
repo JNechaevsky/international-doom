@@ -256,6 +256,16 @@ static void D_Display (void)
         }
     }
 
+    // [PN] The async uploader alternates surfaces: use it only while the
+    // fullscreen HUD (a full-frame redraw) is on screen; the incremental
+    // classic status bar keeps the synchronous upload path.
+    I_AsyncUploadSetAllowed(dp_screen_size >= 11
+                         && (!automapactive || automap_overlay));
+
+    // [PN] Async upload frame boundary: switch to the free render surface.
+    I_BeginFrame();
+    R_UpdateViewBuffer();
+
     // change the view size if needed
     if (setsizeneeded)
     {
@@ -445,6 +455,8 @@ static void D_Display (void)
     }
 
     // wipe update
+    // [PN] Wipes reuse one buffer across several presents: finish async upload first.
+    I_AsyncUploadPause();
     wipe_EndScreen();
     wipestart = I_GetTime () - 1;
 
@@ -462,6 +474,7 @@ static void D_Display (void)
         MN_Drawer();       // menu is drawn even on top of wipes
         I_FinishUpdate();  // page flip or blit buffer
     } while (!done);
+    I_AsyncUploadResume();
 }
 
 //
@@ -1480,6 +1493,8 @@ void D_DoomMain(void)
     I_GraphicsCheckCommandLine();
     I_SetGrabMouseCallback(D_GrabMouseCallback);
     I_RegisterWindowIcon(heretic_data, heretic_w, heretic_h);
+    // [PN] Doom-style async upload: the engine calls I_BeginFrame() each frame.
+    I_EnableAsyncUpload();
     I_InitGraphics();
 
     // haleyjd: removed WATCOMC

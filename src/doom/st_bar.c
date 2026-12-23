@@ -22,10 +22,17 @@
 
 
 #include <stdio.h>
+#include <stdlib.h> // [PN] overlay cache buffers
+#include <string.h> // [PN] overlay cache blits
 #include <ctype.h>  // isdigit
+
+#if defined(_M_X64) || defined(_M_IX86)
+#include <emmintrin.h> // [PN] overlay cache blits
+#endif
 
 #include "i_swap.h" // [crispy] SHORT()
 #include "i_system.h"
+#include "i_threads.h"
 #include "i_video.h"
 #include "z_zone.h"
 #include "m_controls.h"
@@ -2128,6 +2135,584 @@ static void ST_DrawElementsDoom64 (int wide_x)
     dp_translucent = false;
 }
 
+// [PN] Fullscreen HUD overlay cache: record the V_DrawPatch list each frame; if it
+// matches, blit the cached pixel runs. Translucent layouts draw directly.
+
+#define ST_OVERLAY_MAX_CALLS 256
+#define ST_OVERLAY_MAX_RUNS  16384
+
+typedef struct
+{
+    patch_t *patch;
+    int      x;
+    int      y;
+    byte    *xlat;
+    boolean  translucent;
+} st_overlay_call_t;
+
+typedef struct
+{
+    uint32_t offset;  // pixel offset from the start of the screen buffer
+    uint32_t length;  // run length in pixels
+    uint32_t source;  // pixel offset of the run data in the compact buffer
+} st_overlay_run_t;
+
+static struct
+{
+    boolean  active;
+    boolean  overflow;
+    int      call_count;
+    st_overlay_call_t calls[ST_OVERLAY_MAX_CALLS];
+    int      cached_count;
+    st_overlay_call_t cached[ST_OVERLAY_MAX_CALLS];
+    int      mode;           // [PN] 0 = fullscreen HUD, 1 = classic status bar band
+    int      layout;
+    int      screenw;
+    int      screenh;
+    int      wsdelta;
+    int      palette_epoch;
+    int      c_gamemode;
+    int      c_deathmatch;
+    int      c_netgame;
+    int      c_displayplayer;
+    int      c_scaledviewwidth;
+    int      c_vres;
+    pixel_t *pixels;
+    int      pixels_area;
+    pixel_t *compact;
+    int      compact_cap;
+    st_overlay_run_t runs[ST_OVERLAY_MAX_RUNS];
+    int      run_count;
+} st_overlay;
+
+// [PN] Record one V_DrawPatch call of the HUD pass (no pixels are drawn).
+static void ST_OverlayRecordCall (int x, int y, patch_t *patch)
+{
+    if (st_overlay.call_count < ST_OVERLAY_MAX_CALLS)
+    {
+        st_overlay_call_t *const call = &st_overlay.calls[st_overlay.call_count];
+
+        call->patch = patch;
+        call->x = x;
+        call->y = y;
+        call->xlat = dp_translation;
+        call->translucent = dp_translucent;
+    }
+    else
+    {
+        st_overlay.overflow = true;
+    }
+
+    st_overlay.call_count++;
+}
+
+static void ST_OverlayRecordSpan (pixel_t *dest, int count)
+{
+    if (st_overlay.run_count >= ST_OVERLAY_MAX_RUNS)
+    {
+        st_overlay.overflow = true;
+        return;
+    }
+
+    st_overlay.runs[st_overlay.run_count].offset = (uint32_t)(dest - st_overlay.pixels);
+    st_overlay.runs[st_overlay.run_count].length = (uint32_t) count;
+    st_overlay.run_count++;
+}
+
+static boolean ST_OverlayCallsMatch (const int mode)
+{
+    if (!st_overlay.active
+    ||  st_overlay.mode != mode
+    ||  st_overlay.cached_count != st_overlay.call_count
+    ||  st_overlay.screenw != SCREENWIDTH
+    ||  st_overlay.screenh != SCREENHEIGHT
+    ||  st_overlay.wsdelta != WIDESCREENDELTA
+    ||  st_overlay.palette_epoch != v_palette_epoch)
+    {
+        return false;
+    }
+
+    if (mode == 0 && st_overlay.layout != st_fullscreen_layout)
+        return false;
+
+    if (mode == 1
+    && (st_overlay.c_gamemode != gamemode
+     || st_overlay.c_deathmatch != deathmatch
+     || st_overlay.c_netgame != netgame
+     || st_overlay.c_displayplayer != displayplayer
+     || st_overlay.c_scaledviewwidth != scaledviewwidth
+     || st_overlay.c_vres != vid_resolution))
+    {
+        return false;
+    }
+
+    for (int i = 0; i < st_overlay.call_count; i++)
+    {
+        const st_overlay_call_t *const a = &st_overlay.calls[i];
+        const st_overlay_call_t *const b = &st_overlay.cached[i];
+
+        if (a->patch != b->patch || a->x != b->x || a->y != b->y
+        ||  a->xlat != b->xlat)
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// [PN] Runs are short, so memcpy() dispatch would dominate: copy 16 bytes at a time.
+static inline void ST_OverlayCopyRun (pixel_t *dst, const pixel_t *src, int count)
+{
+#if defined(_M_X64) || defined(_M_IX86)
+    while (count >= 8)
+    {
+        _mm_storeu_si128((__m128i *) dst,      _mm_loadu_si128((const __m128i *) src));
+        _mm_storeu_si128((__m128i *)(dst + 4), _mm_loadu_si128((const __m128i *)(src + 4)));
+        dst += 8;
+        src += 8;
+        count -= 8;
+    }
+
+    while (count >= 4)
+    {
+        _mm_storeu_si128((__m128i *) dst, _mm_loadu_si128((const __m128i *) src));
+        dst += 4;
+        src += 4;
+        count -= 4;
+    }
+#endif
+
+    while (count-- > 0)
+        *dst++ = *src++;
+}
+
+// [PN] Classic bar band blit: one column range per worker.
+static void ST_BarBlitRange (void *userdata, const int x0, const int x1)
+{
+    pixel_t *const dst = I_VideoBuffer;
+    const pixel_t *const src = st_overlay.compact;
+    (void) userdata;
+
+    for (int x = x0; x < x1; ++x)
+    {
+        const st_overlay_run_t *const run = &st_overlay.runs[x];
+
+        ST_OverlayCopyRun(dst + run->offset, src + run->source, (int) run->length);
+    }
+}
+
+static void ST_OverlayBlit (void)
+{
+    pixel_t *const dst = I_VideoBuffer;
+    const pixel_t *const src = st_overlay.compact;
+
+    // [PN] The classic bar band is large enough to split over the pool.
+    if (st_overlay.mode == 1 && st_overlay.run_count > 0
+    &&  st_overlay.run_count * (int)st_overlay.runs[0].length >= 300000)
+    {
+        I_ThreadsRunRange(st_overlay.run_count, 64, ST_BarBlitRange, NULL);
+        return;
+    }
+
+    for (int i = 0; i < st_overlay.run_count; i++)
+    {
+        const st_overlay_run_t *const run = &st_overlay.runs[i];
+
+        ST_OverlayCopyRun(dst + run->offset, src + run->source, (int) run->length);
+    }
+}
+
+// [PN] Draw the recorded calls directly (translucent layouts or cache failure).
+static void ST_OverlayDrawCalls (void)
+{
+    for (int i = 0; i < st_overlay.call_count && i < ST_OVERLAY_MAX_CALLS; i++)
+    {
+        const st_overlay_call_t *const call = &st_overlay.calls[i];
+
+        dp_translation = call->xlat;
+        dp_translucent = call->translucent;
+        V_DrawPatch(call->x, call->y, call->patch);
+    }
+
+    dp_translation = NULL;
+    dp_translucent = false;
+}
+
+// [PN] Rasterize the recorded calls and collect their spans; false if not cacheable.
+static boolean ST_OverlayBuild (void)
+{
+    if (st_overlay.pixels == NULL || st_overlay.pixels_area != SCREENAREA)
+    {
+        if (st_overlay.pixels != NULL)
+            Z_Free(st_overlay.pixels);
+
+        st_overlay.pixels = (pixel_t *) Z_Malloc((size_t) SCREENAREA * sizeof(pixel_t),
+                                                 PU_STATIC, NULL);
+        st_overlay.pixels_area = SCREENAREA;
+    }
+
+    st_overlay.run_count = 0;
+    st_overlay.overflow = false;
+
+    V_UseBuffer(st_overlay.pixels);
+    v_patch_span_hook = ST_OverlayRecordSpan;
+
+    for (int i = 0; i < st_overlay.call_count; i++)
+    {
+        const st_overlay_call_t *const call = &st_overlay.calls[i];
+
+        dp_translation = call->xlat;
+        dp_translucent = call->translucent;
+        V_DrawPatch(call->x, call->y, call->patch);
+    }
+
+    v_patch_span_hook = NULL;
+    dp_translation = NULL;
+    dp_translucent = false;
+    V_RestoreBuffer();
+
+    if (st_overlay.overflow)
+    {
+        st_overlay.active = false;
+        return false;
+    }
+
+    // [PN] Pack run pixels densely so the compact copy stays cache hot for the per-frame blit.
+    {
+        int total = 0;
+
+        for (int i = 0; i < st_overlay.run_count; i++)
+            total += (int) st_overlay.runs[i].length;
+
+        if (total > st_overlay.compact_cap)
+        {
+            int cap = st_overlay.compact_cap ? st_overlay.compact_cap : 4096;
+            pixel_t *compact;
+
+            while (cap < total)
+                cap *= 2;
+
+            compact = (pixel_t *) realloc(st_overlay.compact,
+                                          (size_t) cap * sizeof(pixel_t));
+            if (compact == NULL)
+            {
+                st_overlay.active = false;
+                return false;
+            }
+
+            st_overlay.compact = compact;
+            st_overlay.compact_cap = cap;
+        }
+
+        uint32_t source = 0;
+
+        for (int i = 0; i < st_overlay.run_count; i++)
+        {
+            st_overlay_run_t *const run = &st_overlay.runs[i];
+
+            run->source = source;
+            memcpy(st_overlay.compact + source, st_overlay.pixels + run->offset,
+                   (size_t) run->length * sizeof(pixel_t));
+            source += run->length;
+        }
+    }
+
+    memcpy(st_overlay.cached, st_overlay.calls,
+           (size_t) st_overlay.call_count * sizeof(st_overlay_call_t));
+    st_overlay.cached_count = st_overlay.call_count;
+    st_overlay.mode = 0;
+    st_overlay.layout = st_fullscreen_layout;
+    st_overlay.screenw = SCREENWIDTH;
+    st_overlay.screenh = SCREENHEIGHT;
+    st_overlay.wsdelta = WIDESCREENDELTA;
+    st_overlay.palette_epoch = v_palette_epoch;
+    st_overlay.active = true;
+
+    return true;
+}
+
+// [PN] Fullscreen HUD pass: record calls, then blit the cached overlay or rebuild it.
+static void ST_DrawFullscreen (int wide_x)
+{
+    boolean cacheable = true;
+
+    st_overlay.call_count = 0;
+    st_overlay.overflow = false;
+    v_patch_record_hook = ST_OverlayRecordCall;
+
+    switch (st_fullscreen_layout)
+    {
+        case 1:   ST_DrawElementsRemaster(wide_x);  break;
+        case 2:   ST_DrawElementsDoom64(wide_x);    break;
+        default:  ST_DrawElementsOriginal(wide_x);  break;
+    }
+
+    v_patch_record_hook = NULL;
+
+    if (st_overlay.overflow)
+    {
+        // Incomplete call list: fall back to drawing the elements directly.
+        st_overlay.active = false;
+
+        switch (st_fullscreen_layout)
+        {
+            case 1:   ST_DrawElementsRemaster(wide_x);  break;
+            case 2:   ST_DrawElementsDoom64(wide_x);    break;
+            default:  ST_DrawElementsOriginal(wide_x);  break;
+        }
+        return;
+    }
+
+    for (int i = 0; i < st_overlay.call_count; i++)
+    {
+        if (st_overlay.calls[i].translucent)
+        {
+            cacheable = false;
+            break;
+        }
+    }
+
+    if (!cacheable)
+    {
+        st_overlay.active = false;
+        ST_OverlayDrawCalls();
+        return;
+    }
+
+    if (ST_OverlayCallsMatch(0))
+    {
+        ST_OverlayBlit();
+        return;
+    }
+
+    if (ST_OverlayBuild())
+        ST_OverlayBlit();
+    else
+        ST_OverlayDrawCalls();
+}
+
+// [PN] Classic bar: rebuild the backing band only when its inputs change.
+static boolean ST_BackingNeedsRebuild (void)
+{
+    static boolean valid = false;
+    static int gamemode_s, deathmatch_s, netgame_s, displayplayer_s;
+    static int scaledviewwidth_s, vres_s, screenw_s, screenh_s, wsdelta_s, palette_s;
+
+    if (valid
+    &&  gamemode_s == gamemode
+    &&  deathmatch_s == deathmatch
+    &&  netgame_s == netgame
+    &&  displayplayer_s == displayplayer
+    &&  scaledviewwidth_s == scaledviewwidth
+    &&  vres_s == vid_resolution
+    &&  screenw_s == SCREENWIDTH
+    &&  screenh_s == SCREENHEIGHT
+    &&  wsdelta_s == WIDESCREENDELTA
+    &&  palette_s == v_palette_epoch)
+    {
+        return false;
+    }
+
+    valid = true;
+    gamemode_s = gamemode;
+    deathmatch_s = deathmatch;
+    netgame_s = netgame;
+    displayplayer_s = displayplayer;
+    scaledviewwidth_s = scaledviewwidth;
+    vres_s = vid_resolution;
+    screenw_s = SCREENWIDTH;
+    screenh_s = SCREENHEIGHT;
+    wsdelta_s = WIDESCREENDELTA;
+    palette_s = v_palette_epoch;
+    return true;
+}
+
+// [PN] Status bar background: rebuild it on demand, then copy the whole band.
+static void ST_DrawBackingBand (void)
+{
+    if (ST_BackingNeedsRebuild())
+    {
+        pixel_t *dest;
+        const char *name;
+        const byte *src;
+
+        V_UseBuffer(st_backing_screen);
+
+        // [crispy] this is our own local copy of R_FillBackScreen() to
+        // fill the entire background of st_backing_screen with the bezel pattern,
+        // so it appears to the left and right of the status bar in widescreen mode
+        dest = st_backing_screen;
+        name = (gamemode == commercial) ? DEH_String("GRNROCK") : DEH_String("FLOOR7_2");
+        src = W_CacheLumpName(name, PU_CACHE);
+
+        // [crispy] use unified flat filling function
+        V_FillFlat(SCREENHEIGHT - (ST_HEIGHT * vid_resolution), SCREENHEIGHT, 0, SCREENWIDTH, src, dest);
+
+        // [crispy] preserve bezel bottom edge
+        if (scaledviewwidth == SCREENWIDTH)
+        {
+            patch_t *patch = W_CacheLumpName(DEH_String("brdr_b"), PU_CACHE);
+
+            for (int x = 0 ; x < WIDESCREENDELTA ; x += 8)
+            {
+                V_DrawPatch(x - WIDESCREENDELTA, 0, patch);
+                V_DrawPatch(ORIGWIDTH + WIDESCREENDELTA - x - 8, 0, patch);
+            }
+        }
+
+        // [crispy] center unity rerelease wide status bar
+        if (SHORT(sbar->width) > ORIGWIDTH && SHORT(sbar->leftoffset) == 0)
+        {
+            V_DrawPatch((ORIGWIDTH - SHORT(sbar->width)) / 2, 0, sbar);
+        }
+        else
+        {
+            V_DrawPatch(0, 0, sbar);
+        }
+
+        // draw right side of bar if needed (Doom 1.0)
+        if (sbarr)
+        {
+            V_DrawPatch(104, 0, sbarr);
+        }
+
+        // ARMS background
+        if (!deathmatch)
+        {
+            V_DrawPatch(104, 0, armsbg);
+        }
+
+        // Player face background
+        // [JN] killough 3/7/98: make face background change with displayplayer
+        if (netgame)
+        {
+            V_DrawPatch(143, 0, faceback[displayplayer]);
+        }
+
+        V_RestoreBuffer();
+    }
+
+    V_CopyRect(0, 0, st_backing_screen, SCREENWIDTH, ST_HEIGHT * vid_resolution, 0, ST_Y * vid_resolution);
+}
+
+// [PN] Capture the finished classic bar band for the pixel cache.
+static void ST_BarCacheStore (void)
+{
+    const int sh = SCREENHEIGHT;
+    const int band_h = ST_HEIGHT * vid_resolution;
+    const int y0 = ST_Y * vid_resolution;
+    const int total = SCREENWIDTH * band_h;
+    const pixel_t *const src = I_VideoBuffer;
+
+    if (st_overlay.compact_cap < total)
+    {
+        int cap = st_overlay.compact_cap ? st_overlay.compact_cap : 4096;
+        pixel_t *compact;
+
+        while (cap < total)
+            cap *= 2;
+
+        compact = (pixel_t *) realloc(st_overlay.compact, (size_t) cap * sizeof(pixel_t));
+        if (compact == NULL)
+        {
+            st_overlay.active = false;
+            return;
+        }
+
+        st_overlay.compact = compact;
+        st_overlay.compact_cap = cap;
+    }
+
+    for (int x = 0; x < SCREENWIDTH; ++x)
+    {
+        st_overlay_run_t *const run = &st_overlay.runs[x];
+
+        run->offset = (uint32_t)(x * sh + y0);
+        run->length = (uint32_t)band_h;
+        run->source = (uint32_t)(x * band_h);
+        memcpy(st_overlay.compact + (size_t) x * band_h,
+               src + (size_t) x * sh + y0,
+               (size_t) band_h * sizeof(pixel_t));
+    }
+    st_overlay.run_count = SCREENWIDTH;
+
+    memcpy(st_overlay.cached, st_overlay.calls,
+           (size_t) st_overlay.call_count * sizeof(st_overlay_call_t));
+    st_overlay.cached_count = st_overlay.call_count;
+    st_overlay.mode = 1;
+    st_overlay.layout = st_fullscreen_layout;
+    st_overlay.screenw = SCREENWIDTH;
+    st_overlay.screenh = SCREENHEIGHT;
+    st_overlay.wsdelta = WIDESCREENDELTA;
+    st_overlay.palette_epoch = v_palette_epoch;
+    st_overlay.c_gamemode = gamemode;
+    st_overlay.c_deathmatch = deathmatch;
+    st_overlay.c_netgame = netgame;
+    st_overlay.c_displayplayer = displayplayer;
+    st_overlay.c_scaledviewwidth = scaledviewwidth;
+    st_overlay.c_vres = vid_resolution;
+    st_overlay.active = true;
+}
+
+// [PN] Classic status bar pass: same record/match/blit idea as the fullscreen HUD.
+static void ST_DrawClassicBar (int wide_x)
+{
+    // [PN] Only the async uploader alternates surfaces and needs the full band;
+    // otherwise the bar is already on screen and only the elements are redrawn.
+    if (!I_AsyncUploadActive())
+    {
+        if (st_fullupdate)
+        {
+            ST_DrawBackingBand();
+            st_fullupdate = false;
+        }
+
+        ST_UpdateElementsBackground();
+        ST_DrawElementsOriginal(wide_x);
+        return;
+    }
+
+    st_overlay.call_count = 0;
+    st_overlay.overflow = false;
+    v_patch_record_hook = ST_OverlayRecordCall;
+
+    ST_DrawElementsOriginal(wide_x);
+
+    v_patch_record_hook = NULL;
+
+    if (st_overlay.overflow)
+    {
+        st_overlay.active = false;
+
+        if (st_fullupdate)
+            ST_DrawBackingBand();
+        else
+            ST_UpdateElementsBackground();
+
+        st_fullupdate = false;
+        ST_DrawElementsOriginal(wide_x);
+        return;
+    }
+
+    if (ST_OverlayCallsMatch(1))
+    {
+        ST_OverlayBlit();
+        st_fullupdate = false;
+        return;
+    }
+
+    if (st_fullupdate)
+        ST_DrawBackingBand();
+    else
+        ST_UpdateElementsBackground();
+
+    st_fullupdate = false;
+
+    ST_OverlayDrawCalls();
+    ST_BarCacheStore();
+}
+
 // -----------------------------------------------------------------------------
 // ST_Drawer
 // [JN] Main drawing function, totally rewritten.
@@ -2135,7 +2720,7 @@ static void ST_DrawElementsDoom64 (int wide_x)
 
 void ST_Drawer (boolean force)
 {
-    const boolean st_background_on = 
+    const boolean st_background_on =
                   dp_screen_size <= 10 || (automapactive && !automap_overlay);
 
     if (force || pproc_display_effects || pproc_plyrview_effects)
@@ -2147,87 +2732,14 @@ void ST_Drawer (boolean force)
         // [JN] Always show values of chosen player.
         plyr = &players[displayplayer];
 
-        // Status bar background.
-        if (st_background_on && st_fullupdate)
-        {
-            V_UseBuffer(st_backing_screen);
-
-            // [crispy] this is our own local copy of R_FillBackScreen() to
-            // fill the entire background of st_backing_screen with the bezel pattern,
-            // so it appears to the left and right of the status bar in widescreen mode
-            {
-                pixel_t *dest = st_backing_screen;
-                const char *name = (gamemode == commercial) ? DEH_String("GRNROCK") : DEH_String("FLOOR7_2");
-                const byte *src = W_CacheLumpName(name, PU_CACHE);
-
-                // [crispy] use unified flat filling function
-                V_FillFlat(SCREENHEIGHT - (ST_HEIGHT * vid_resolution), SCREENHEIGHT, 0, SCREENWIDTH, src, dest);
-
-                // [crispy] preserve bezel bottom edge
-                if (scaledviewwidth == SCREENWIDTH)
-                {
-                    patch_t *patch = W_CacheLumpName(DEH_String("brdr_b"), PU_CACHE);
-
-                    for (int x = 0 ; x < WIDESCREENDELTA ; x += 8)
-                    {
-                        V_DrawPatch(x - WIDESCREENDELTA, 0, patch);
-                        V_DrawPatch(ORIGWIDTH + WIDESCREENDELTA - x - 8, 0, patch);
-                    }
-                }
-            }
-
-            // [crispy] center unity rerelease wide status bar
-            if (SHORT(sbar->width) > ORIGWIDTH && SHORT(sbar->leftoffset) == 0)
-            {
-                V_DrawPatch((ORIGWIDTH - SHORT(sbar->width)) / 2, 0, sbar);
-            }
-            else
-            {
-                V_DrawPatch(0, 0, sbar);
-            }
-
-            // draw right side of bar if needed (Doom 1.0)
-            if (sbarr)
-            {
-                V_DrawPatch(104, 0, sbarr);
-            }
-
-            // ARMS background
-            if (!deathmatch)
-            {
-                V_DrawPatch(104, 0, armsbg);
-            }
-
-            // Player face background
-            // [JN] killough 3/7/98: make face background change with displayplayer
-            if (netgame)
-            {
-                V_DrawPatch(143, 0, faceback[displayplayer]);
-            }
-
-            V_RestoreBuffer();
-            V_CopyRect(0, 0, st_backing_screen, SCREENWIDTH, ST_HEIGHT * vid_resolution, 0, ST_Y * vid_resolution);
-        }
-
-        st_fullupdate = false;
-
         if (st_background_on)
         {
-            ST_UpdateElementsBackground();
-        }
-
-        if (!st_background_on)
-        {
-            switch (st_fullscreen_layout)
-            {
-                case 1:   ST_DrawElementsRemaster(wide_x);  break;
-                case 2:   ST_DrawElementsDoom64(wide_x);    break;
-                default:  ST_DrawElementsOriginal(wide_x);  break;
-            }
+            ST_DrawClassicBar(wide_x);
         }
         else
         {
-            ST_DrawElementsOriginal(wide_x);
+            st_fullupdate = false;
+            ST_DrawFullscreen(wide_x);
         }
     }
 }

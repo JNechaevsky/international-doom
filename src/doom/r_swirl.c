@@ -188,32 +188,18 @@ typedef struct
 {
     swirl_table_t *flats;
     int            numflats;
+    int           *pending;             // Flatnums waiting for R_PrecomputeSwirlFlats().
+    int            numpending;
+    swirl_build_t  build;
 } swirl_effect_t;
 
-typedef struct
+static swirl_effect_t swirl_effects[4] =
 {
-    byte         *table;
-    const byte   *normalflat;
-    swirl_build_t build;
-} swirl_build_job_t;
-
-static void R_BuildSwirlTable (void *const userdata, const int first, const int last)
-{
-    const swirl_build_job_t *const job = (const swirl_build_job_t *)userdata;
-    int sx[FLATSIZE], sy[FLATSIZE];
-
-    for (int state = first; state < last; state++)
-    {
-        // Time in 1/256 tic units: midpoint of the state's sub-tic slot.
-        const int time = state * (256 / SWIRL_SUBFRAMES) + (128 / SWIRL_SUBFRAMES);
-
-        job->build(time, sx, sy);
-
-        byte *const out = job->table + (size_t)state * FLATSIZE;
-        for (int i = 0; i < FLATSIZE; i++)
-            out[i] = R_SwirlSample(job->normalflat, sx[i], sy[i]);
-    }
-}
+    { NULL, 0, NULL, 0, R_SwirlOffsets },
+    { NULL, 0, NULL, 0, R_Warp1Offsets },
+    { NULL, 0, NULL, 0, R_Warp2Offsets },
+    { NULL, 0, NULL, 0, R_Warp3Offsets },
+};
 
 // [PN] Current state index: level time plus the fractional tic time.
 // The fractional value keeps its last setting while the game is paused, so
@@ -228,61 +214,166 @@ static inline int R_SwirlState (void)
     return (leveltime & (SEQUENCE - 1)) * SWIRL_SUBFRAMES + (frac >> 12);
 }
 
-static byte *R_SwirlTable (swirl_effect_t *const effect, const int flatnum,
-                           const swirl_build_t build)
+static swirl_table_t *R_AddSwirlTable (swirl_effect_t *const effect, const int flatnum)
 {
     for (int i = 0; i < effect->numflats; i++)
-    {
         if (effect->flats[i].flatnum == flatnum)
-            return effect->flats[i].table + R_SwirlState() * FLATSIZE;
-    }
-
-    const byte *const normalflat = (const byte *)W_CacheLumpNumAsRaw(flatnum, PU_STATIC);
+            return &effect->flats[i];
 
     effect->flats = I_Realloc(effect->flats, (effect->numflats + 1) * sizeof(*effect->flats));
     swirl_table_t *const entry = &effect->flats[effect->numflats++];
     entry->flatnum = flatnum;
     entry->table = malloc((size_t)SWIRL_STATES * FLATSIZE);
+    return entry;
+}
 
-    swirl_build_job_t job = { entry->table, normalflat, build };
-    I_ThreadsRunRange(SWIRL_STATES, 128, R_BuildSwirlTable, &job);
+// [PN] One task fills a range of animation states for all flats of one effect;
+// the wave field depends only on the state, so it is built once.
+typedef struct
+{
+    swirl_table_t **entries;
+    const byte    **normalflats;
+    int             count;
+    swirl_build_t   build;
+} swirl_group_job_t;
 
+static void R_BuildSwirlGroup (void *const userdata, const int first, const int last)
+{
+    const swirl_group_job_t *const job = (const swirl_group_job_t *)userdata;
+    int sx[FLATSIZE], sy[FLATSIZE];
+
+    for (int state = first; state < last; state++)
+    {
+        // Time in 1/256 tic units: midpoint of the state's sub-tic slot.
+        const int time = state * (256 / SWIRL_SUBFRAMES) + (128 / SWIRL_SUBFRAMES);
+
+        job->build(time, sx, sy);
+
+        for (int f = 0; f < job->count; f++)
+        {
+            byte *const out = job->entries[f]->table + (size_t)state * FLATSIZE;
+            const byte *const flat = job->normalflats[f];
+
+            for (int i = 0; i < FLATSIZE; i++)
+                out[i] = R_SwirlSample(flat, sx[i], sy[i]);
+        }
+    }
+}
+
+static byte *R_SwirlTable (swirl_effect_t *const effect, const int flatnum)
+{
+    for (int i = 0; i < effect->numflats; i++)
+        if (effect->flats[i].flatnum == flatnum)
+            return effect->flats[i].table + R_SwirlState() * FLATSIZE;
+
+    // Not precomputed (should not happen): build a single-flat table now.
+    swirl_table_t *entry = R_AddSwirlTable(effect, flatnum);
+    const byte *normalflat = (const byte *)W_CacheLumpNumAsRaw(flatnum, PU_STATIC);
+    swirl_group_job_t job = { &entry, &normalflat, 1, effect->build };
+    I_ThreadsRunRange(SWIRL_STATES, 128, R_BuildSwirlGroup, &job);
     W_ReleaseLumpNum(flatnum);
 
     return entry->table + R_SwirlState() * FLATSIZE;
 }
 
-static swirl_effect_t swirl_effects[4];
-
 byte *R_SwirlingFlat (int flatnum)
 {
-    return R_SwirlTable(&swirl_effects[0], flatnum, R_SwirlOffsets);
+    return R_SwirlTable(&swirl_effects[0], flatnum);
 }
 
 byte *R_WarpingFlat1 (int flatnum)
 {
-    return R_SwirlTable(&swirl_effects[1], flatnum, R_Warp1Offsets);
+    return R_SwirlTable(&swirl_effects[1], flatnum);
 }
 
 byte *R_WarpingFlat2 (int flatnum)
 {
-    return R_SwirlTable(&swirl_effects[2], flatnum, R_Warp2Offsets);
+    return R_SwirlTable(&swirl_effects[2], flatnum);
 }
 
 byte *R_WarpingFlat3 (int flatnum)
 {
-    return R_SwirlTable(&swirl_effects[3], flatnum, R_Warp3Offsets);
+    return R_SwirlTable(&swirl_effects[3], flatnum);
 }
 
-// [PN] Precompute the animation table of one swirling flat up-front.
+// [PN] Queue a flat for R_PrecomputeSwirlFlats(); only queues, does not build.
 void R_PrecomputeSwirlFlat (const int flatnum, const int effect)
 {
-    switch (effect)
+    if (effect < 1 || effect > 4)
+        return;
+
+    swirl_effect_t *const eff = &swirl_effects[effect - 1];
+
+    // [PN] Repeated P_InitPicAnims() (menu toggle, reload) must not duplicate tables.
+    for (int i = 0; i < eff->numflats; i++)
+        if (eff->flats[i].flatnum == flatnum)
+            return;
+
+    for (int i = 0; i < eff->numpending; i++)
+        if (eff->pending[i] == flatnum)
+            return;
+
+    eff->pending = I_Realloc(eff->pending, (eff->numpending + 1) * sizeof(*eff->pending));
+    eff->pending[eff->numpending++] = flatnum;
+}
+
+// [PN] Build queued tables grouped by effect so flats share the wave field.
+void R_PrecomputeSwirlFlats (void)
+{
+    for (int e = 0; e < 4; e++)
     {
-        case 1: R_SwirlTable(&swirl_effects[0], flatnum, R_SwirlOffsets); break;
-        case 2: R_SwirlTable(&swirl_effects[1], flatnum, R_Warp1Offsets); break;
-        case 3: R_SwirlTable(&swirl_effects[2], flatnum, R_Warp2Offsets); break;
-        case 4: R_SwirlTable(&swirl_effects[3], flatnum, R_Warp3Offsets); break;
-        default: break;
+        swirl_effect_t *const eff = &swirl_effects[e];
+        if (!eff->numpending)
+            continue;
+
+        // [PN] Drop flats with a table and duplicate pending entries; repeated calls are no-ops.
+        int n = 0;
+
+        for (int i = 0; i < eff->numpending; i++)
+        {
+            const int flatnum = eff->pending[i];
+            boolean seen = false;
+
+            for (int j = 0; j < eff->numflats && !seen; j++)
+                seen = (eff->flats[j].flatnum == flatnum);
+            for (int j = 0; j < n && !seen; j++)
+                seen = (eff->pending[j] == flatnum);
+
+            if (!seen)
+                eff->pending[n++] = flatnum;
+        }
+
+        eff->numpending = n;
+        if (!n)
+            continue;
+
+        const int base = eff->numflats;
+
+        // Grow the flat array once: pointers into it must stay valid for the job.
+        eff->flats = I_Realloc(eff->flats, (base + n) * sizeof(*eff->flats));
+
+        swirl_table_t **entries = malloc(n * sizeof(*entries));
+        const byte **normalflats = malloc(n * sizeof(*normalflats));
+
+        for (int i = 0; i < n; i++)
+        {
+            swirl_table_t *const entry = &eff->flats[base + i];
+            entry->flatnum = eff->pending[i];
+            entry->table = malloc((size_t)SWIRL_STATES * FLATSIZE);
+            entries[i] = entry;
+            normalflats[i] = (const byte *)W_CacheLumpNumAsRaw(eff->pending[i], PU_STATIC);
+        }
+
+        eff->numflats += n;
+
+        swirl_group_job_t job = { entries, normalflats, n, eff->build };
+        I_ThreadsRunRange(SWIRL_STATES, 128, R_BuildSwirlGroup, &job);
+
+        for (int i = 0; i < n; i++)
+            W_ReleaseLumpNum(eff->pending[i]);
+
+        free(entries);
+        free(normalflats);
+        eff->numpending = 0;
     }
 }

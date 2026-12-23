@@ -299,6 +299,18 @@ static void FadePic(void)
 
 static void DrawPic(void)
 {
+    pixel_t darkpal[256];
+    pixel_t *const savedpal = pal_color;
+
+    // [PN] Truecolor: draw through a darkened palette instead of blending the screen.
+    if (vid_truecolor)
+    {
+        for (int i = 0; i < 256; i++)
+            darkpal[i] = I_BlendDark_32(savedpal[i], BlendTic);
+
+        pal_color = darkpal;
+    }
+
     V_DrawFullscreenRawOrPatch(FinaleLumpNum); // [crispy]
     if (FinaleStage == 4 || FinaleStage == 5)
     {                           // Chess pic, draw the correct character graphic
@@ -313,11 +325,10 @@ static void DrawPic(void)
                                               1, PU_CACHE));
         }
     }
-    // [JN] Apply true color blending on top of patch drawing functions.
+
     if (vid_truecolor)
     {
-        for (int y = 0; y < SCREENAREA; y++)
-            I_VideoBuffer[y] = I_BlendDark_32(I_VideoBuffer[y], BlendTic);
+        pal_color = savedpal;
     }
     else
     {

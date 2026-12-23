@@ -577,6 +577,8 @@ void P_InitFTAnims(void)
         R_PrecomputeSwirlFlat(firstflat + x_005, 1);
         R_PrecomputeSwirlFlat(firstflat + x_009, 4);
     }
+
+    R_PrecomputeSwirlFlats();
 }
 
 //==========================================================================

@@ -19,6 +19,7 @@
 
 #define _USE_MATH_DEFINES
 #include <math.h>
+#include <stdlib.h>
 #include "doomdef.h"
 #include "p_local.h"
 #include "v_video.h"
@@ -26,12 +27,19 @@
 #include "id_vars.h"
 #include "id_func.h"
 #include "i_threads.h"
+#include "i_timer.h"
 
 
 // Fineangles in the SCREENWIDTH wide window.
 #define FIELDOFVIEW 2048
 
 int viewangleoffset;
+
+// [PN] Column-slab render contexts: per-thread state.
+R_TLS int r_slab_active;
+R_TLS int r_slab_start;
+R_TLS int r_slab_end;
+int r_slab_wall_edges;
 
 // increment every time a check is made
 int validcount = 1;
@@ -112,7 +120,7 @@ int LIGHTZSHIFT;
 // [JN] Shifring value used for "full" brightmaps to light up ammo pickups.
 int BMAPSHIFTINDEX;
 
-void (*colfunc) (void);
+R_TLS void (*colfunc) (void);
 void (*basecolfunc) (void);
 void (*tlcolfunc) (void);
 void (*tladdcolfunc) (void);
@@ -395,6 +403,30 @@ static void R_InitTextureMapping (void)
 //  because the scalelight table changes with view size.
 // -----------------------------------------------------------------------------
 
+// [PN] Parallel fill of the zlight[] rows.
+static void R_InitZLightRange (void *userdata, int start, int end)
+{
+    const int *const scale_table = (const int *)userdata;
+
+    for (int i = start; i < end; i++)
+    {
+        const int start_map = ((LIGHTLEVELS - LIGHTBRIGHT - i) << 1) * NUMCOLORMAPS / LIGHTLEVELS;
+
+        for (int j = 0; j < MAXLIGHTZ; j++)
+        {
+            const int scale = scale_table[j];
+            int level = start_map - (scale >> 1);
+
+            if (level < 0)
+                level = 0;
+            else if (level >= NUMCOLORMAPS)
+                level = NUMCOLORMAPS - 1;
+
+            zlight[i][j] = colormaps + (level << 8);
+        }
+    }
+}
+
 void R_InitLightTables (void)
 {
     int i;
@@ -454,26 +486,13 @@ void R_InitLightTables (void)
             scale_table[j] = (FixedDiv(fracwidth, (j + 1) << LIGHTZSHIFT)) >> LIGHTSCALESHIFT;
     }
 
-    // Calculate the light levels to use for each level / distance combination.
     for (i = 0 ; i < LIGHTLEVELS ; i++)
     {
         scalelight[i] = malloc(MAXLIGHTSCALE * sizeof(**scalelight));
         zlight[i] = malloc(MAXLIGHTZ * sizeof(**zlight));
-        const int start_map = ((LIGHTLEVELS - LIGHTBRIGHT - i) << 1) * NUMCOLORMAPS / LIGHTLEVELS;
-
-        for (int j = 0; j < MAXLIGHTZ; j++)
-        {
-            const int scale = scale_table[j];
-            int level = start_map - (scale >> 1);
-    
-            if (level < 0)
-                level = 0;
-            else if (level >= NUMCOLORMAPS)
-                level = NUMCOLORMAPS - 1;
-    
-            zlight[i][j] = colormaps + (level << 8);
-        }
     }
+
+    I_ThreadsRunRange(LIGHTLEVELS, 8, R_InitZLightRange, scale_table);
 
     // [PN] Free after zlight[][] is built
     free(scale_table);
@@ -930,20 +949,174 @@ static void R_SetupFrame (player_t *const player)
 // R_RenderView
 // -----------------------------------------------------------------------------
 
-void R_RenderPlayerView (player_t *player)
+
+// -----------------------------------------------------------------------------
+// [PN] Column-slab parallel world renderer
+//
+// Each slab context runs the whole world pipeline (BSP, planes, masked) for
+// its own column range with per-thread TLS state. Wall scale and sprite
+// clipping are anchored to the wall's screen-clipped edges, the same in every
+// slab, so adaptive load balancing does not change the output.
+// -----------------------------------------------------------------------------
+
+extern int numtextures; // r_data.c
+
+static i_slabctx_t r_slabctx[I_SLAB_MAX];
+
+static const void *r_slab_key_sectors;
+static const void *r_slab_key_nodes;
+static int r_slab_key_numsectors, r_slab_key_numlines, r_slab_key_numnodes;
+static int r_slab_key_episode, r_slab_key_map, r_slab_key_leveltime;
+static boolean r_slab_key_set;
+static boolean r_slab_warmed;
+
+static boolean R_SlabKeyChanged (void)
 {
-    // [JN] Reset render counters.
-    memset(&IDRender, 0, sizeof(IDRender));
+    return !r_slab_key_set
+        || r_slab_key_sectors != sectors
+        || r_slab_key_nodes != nodes
+        || r_slab_key_numsectors != numsectors
+        || r_slab_key_numlines != numlines
+        || r_slab_key_numnodes != numnodes
+        || r_slab_key_episode != gameepisode
+        || r_slab_key_map != gamemap
+        || leveltime < r_slab_key_leveltime;
+}
 
-    // Start frame
-    R_SetupFrame(player);
+static void R_SlabStoreKey (void)
+{
+    r_slab_key_sectors = sectors;
+    r_slab_key_nodes = nodes;
+    r_slab_key_numsectors = numsectors;
+    r_slab_key_numlines = numlines;
+    r_slab_key_numnodes = numnodes;
+    r_slab_key_episode = gameepisode;
+    r_slab_key_map = gamemap;
+    r_slab_key_leveltime = leveltime;
+    r_slab_key_set = true;
+}
 
-    // [PN] Start recording this frame's draw commands.
-    I_ThreadsBegin(viewwidth);
+// Build every composite texture the level can show, on main, before slabs.
+static void R_SlabWarmTextures (void)
+{
+    byte *const hitlist = calloc((size_t)numtextures, 1);
 
-    // [JN] Fill view buffer with black color to prevent
-    // overbrighting from post-processing effects and 
-    // forcefully update status bar if any effect is active.
+    if (hitlist == NULL)
+    {
+        return;
+    }
+
+    #define R_SLAB_MARK_TEX(t) \
+        do { const int tex_ = (t); if ((unsigned)tex_ < (unsigned)numtextures) hitlist[tex_] = 1; } while (0)
+
+    for (int i = 0 ; i < numsides ; i++)
+    {
+        R_SLAB_MARK_TEX(sides[i].toptexture);
+        R_SLAB_MARK_TEX(sides[i].midtexture);
+        R_SLAB_MARK_TEX(sides[i].bottomtexture);
+        // [PN] texturetranslation maps switches / animation frames: warm the
+        // translated textures too, or a worker could lazily build a composite.
+        R_SLAB_MARK_TEX(texturetranslation[sides[i].toptexture]);
+        R_SLAB_MARK_TEX(texturetranslation[sides[i].midtexture]);
+        R_SLAB_MARK_TEX(texturetranslation[sides[i].bottomtexture]);
+    }
+
+    R_SLAB_MARK_TEX(skytexture);
+    R_SLAB_MARK_TEX(texturetranslation[skytexture]);
+
+    #undef R_SLAB_MARK_TEX
+
+    P_MarkAnimatedTextureFrames(hitlist, numtextures);
+
+    for (int i = 0 ; i < numtextures ; i++)
+    {
+        if (hitlist[i])
+        {
+            R_GetColumn(i, 0);
+        }
+    }
+
+    free(hitlist);
+}
+
+static void R_SlabWarmLevel (void)
+{
+    R_BspResetLineCache();
+    R_SlabPinFlats();
+    R_SlabPinSprites();
+    R_SlabPinPatchHeights();
+    R_SlabWarmTextures();
+    r_slab_warmed = true;
+}
+
+static boolean R_SlabPrepareLevel (void)
+{
+    if (R_SlabKeyChanged())
+    {
+        R_SlabStoreKey();
+        r_slab_warmed = false;
+    }
+
+    if (!r_slab_warmed)
+    {
+        R_SlabWarmLevel();
+    }
+
+    return true;
+}
+
+
+// [PN] Each slab renders its clipped slice in one BSP pass. Wall scale and
+// lighting use the slab's own clipped endpoints, like Woof's render contexts;
+// no cross-slab dry pass or piece resolver is needed.
+
+static void R_SlabRenderOne (const int idx)
+{
+    const i_slabctx_t *const ctx = &r_slabctx[idx];
+    const uint64_t t0 = I_GetTimeUS();
+
+    r_slab_active = 1;
+    r_slab_start = ctx->startcol;
+    r_slab_end = ctx->endcol;
+
+    colfunc = basecolfunc;
+    dc_translation = NULL;
+    dc_brightmap = nobrightmap;
+    R_ResetSprunState();
+
+    R_ClearClipSegs();
+    R_ClearDrawSegs();
+    R_ClearPlanes();
+    R_ClearSprites();
+
+    R_RenderBSPNode(numnodes - 1);
+    R_NearbySprites();
+    R_DrawPlanes();
+    R_DrawMasked();
+
+    r_slab_active = 0;
+    r_slabctx[idx].time_us += I_GetTimeUS() - t0;
+}
+
+static void R_SlabTask (void *userdata, const int start, const int end)
+{
+    (void)userdata;
+
+    for (int i = start ; i < end ; i++)
+    {
+        R_SlabRenderOne(i);
+    }
+}
+
+// [PN] Adaptive load balancing state (shared math in i_threads.c).
+static i_slabbalance_t r_slab_balance;
+
+static void R_SlabRenderFrame (const int k)
+{
+    r_slab_wall_edges = (k > 1);
+    if (getenv("R_SLAB_DIAG"))
+        fprintf(stderr, "SLABDIAG map=E%dM%d numnodes=%d viewwidth=%d k=%d\n",
+                gameepisode, gamemap, numnodes, viewwidth, k);
     if (V_PProc_EffectsActive())
     {
         V_DrawFilledBox(viewwindowx, viewwindowy, scaledviewwidth, viewheight, 0);
@@ -951,53 +1124,85 @@ void R_RenderPlayerView (player_t *player)
     }
     else if (post_homshimmer)
     {
-        // [PN] CRL - Shimmering HOM effect.
         V_PProc_HomShimmer(viewwindowx, viewwindowy, scaledviewwidth, viewheight);
     }
 
-    // Clear buffers.
-    R_ClearClipSegs();
-    R_ClearDrawSegs();
-    R_ClearPlanes();
-    R_ClearSprites();
+    if (r_slab_balance.k != k || r_slab_balance.width != viewwidth
+    || r_slab_balance.bounds[0] != 0 || r_slab_balance.bounds[k] != viewwidth)
+    {
+        I_SlabBalanceInit(&r_slab_balance, viewwidth, k);
+    }
+
+    for (int i = 0 ; i < k ; i++)
+    {
+        r_slabctx[i].startcol = r_slab_balance.bounds[i];
+        r_slabctx[i].endcol = r_slab_balance.bounds[i + 1];
+        r_slabctx[i].time_us = 0;
+    }
+
+    NetUpdate();
+
+    if (!crl_freeze)
+    {
+        R_InterpolateTextureOffsets();
+    }
+
+    // [PN] Switch/animated textures can change during the level: make sure every
+    // currently mapped composite exists before worker slabs ask for it.
+    R_SlabWarmTextures();
+
+    R_EnsureSectMobjs();
+    I_ThreadsRunRange(k, 1, R_SlabTask, NULL);
+    if (k > 1 && getenv("R_SLAB_NO_BALANCE") == NULL)
+        I_SlabBalanceNext(&r_slab_balance, r_slabctx);
+
+    NetUpdate();
+
+    if (!viewangleoffset)
+    {
+        R_DrawPlayerSprites();
+    }
+
+    NetUpdate();
+
+    V_PProc_PlayerView();
+}
+
+void R_RenderPlayerView (player_t *player)
+{
+    // [JN] Reset render counters.
+    memset(&IDRender, 0, sizeof(IDRender));
+
+    // Start frame
+    R_SetupFrame(player);
+    r_slab_active = 0;
 
     if (automapactive && !automap_overlay)
     {
-        // [PN] Only mark newly seen lines as mapped; the walls drawn by the
-        // BSP pass would be wiped by the automap clear anyway.
+        // [PN] Only mark newly seen lines as mapped; the automap itself is 2D.
+        if (V_PProc_EffectsActive())
+        {
+            V_DrawFilledBox(viewwindowx, viewwindowy, scaledviewwidth, viewheight, 0);
+            SB_state = -1;
+        }
+        else if (post_homshimmer)
+        {
+            // [PN] CRL - Shimmering HOM effect.
+            V_PProc_HomShimmer(viewwindowx, viewwindowy, scaledviewwidth, viewheight);
+        }
+
+        R_ClearClipSegs();
+        R_ClearDrawSegs();
+        R_ClearPlanes();
+        R_ClearSprites();
+
         R_RenderBSPNode(numnodes - 1);
         return;
     }
 
-    // check for new console commands.
-    NetUpdate();
-
-    // [crispy] smooth texture scrolling
-    if (!crl_freeze)
-    {
-        R_InterpolateTextureOffsets(); // [crispy] Smooth texture scrolling
-    }
-
-    // The head node is the last node output.
-    R_RenderBSPNode(numnodes - 1);
-    R_NearbySprites();
-
-    // Check for new console commands.
-    NetUpdate();
-
-    R_DrawPlanes();
-
-    // [PN] Fill in the columns and spans recorded by the passes above.
-    R_DrawQueued();
-
-    // Check for new console commands.
-    NetUpdate();
-
-    R_DrawMasked();
-
-    // Check for new console commands.
-    NetUpdate();
-
-    // [JN] Apply post-processing effects.
-    V_PProc_PlayerView();
+    // [PN] One 3D renderer: split slab when profitable, otherwise one
+    // full-width serial slab.
+    R_SlabPrepareLevel();
+    const int slab_k = I_SlabChooseK(viewwidth);
+    R_SlabRenderFrame(slab_k);
 }

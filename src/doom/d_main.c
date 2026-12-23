@@ -295,6 +295,10 @@ static void D_Display (void)
         }
     }
 
+    // [PN] Frame boundary: switch to the render surface the upload worker is not using.
+    I_BeginFrame();
+    R_UpdateViewBuffer();
+
     // change the view size if needed
     if (setsizeneeded)
     {
@@ -398,11 +402,16 @@ static void D_Display (void)
                 if (dp_screen_size < 15 || (automapactive && !automap_overlay))
                 {
                     // [JN] Only forcefully update/redraw on...
+                    // [PN] Async upload uses two surfaces: redraw the HUD into both; sync its cache.
                     const boolean st_forceredraw = 
                                      (oldgametic < gametic  // Every game tic
                                   ||  dp_screen_size > 10   // Crispy HUD (no solid status bar background)
                                   ||  setsizeneeded         // Screen size changing
-                                  || (menuactive && dp_menu_shading)); // Menu shading while non-capped game mode
+                                  || (menuactive && dp_menu_shading) // Menu shading while non-capped game mode
+                                  || I_AsyncUploadActive());
+
+                    if (I_AsyncUploadActive())
+                    st_fullupdate = true;
 
                     ST_Drawer(st_forceredraw);
                 }
@@ -497,6 +506,8 @@ static void D_Display (void)
     }
 
     // wipe update
+    // [PN] Wipe reuses one screen buffer across I_FinishUpdate() calls: flush the upload first.
+    I_AsyncUploadPause();
     wipe_EndScreen();
     wipestart = I_GetTime () - 1;
 
@@ -525,6 +536,7 @@ static void D_Display (void)
         M_Drawer();        // menu is drawn even on top of wipes
         I_FinishUpdate();  // page flip or blit buffer
     } while (!done);
+    I_AsyncUploadResume();
 }
 
 //
@@ -638,6 +650,8 @@ void D_DoomLoop (void)
     I_GraphicsCheckCommandLine();
     I_SetGrabMouseCallback(D_GrabMouseCallback);
     I_RegisterWindowIcon(doom_data, doom_w, doom_h);
+    // [PN] Doom renders full frames: enable the async upload before I_InitGraphics().
+    I_EnableAsyncUpload();
     I_InitGraphics();
     V_EnableLoadingDisk();
     // [JN] Calculate status bar elements background buffers.

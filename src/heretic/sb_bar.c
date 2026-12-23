@@ -2296,7 +2296,7 @@ static Cheat_t Cheats[] = {
     { CheatAMapFunc,        &(cheatseq_t){ CHEAT_SEQ("iddt", 0) } },
     { CheatAMapFunc,        &(cheatseq_t){ CHEAT_SEQ("ravmap", 0) } },
     { CheatAMapFunc,        &(cheatseq_t){ CHEAT_SEQ("mapsco", 0) } },
-    // [PN] Woof-style automap reveal helpers
+    // [PN] Automap reveal helpers
     { CheatRevealKillFunc,   &(cheatseq_t){ CHEAT_SEQ("iddkt", 0) } },
     { CheatRevealItemFunc,   &(cheatseq_t){ CHEAT_SEQ("iddit", 0) } },
     { CheatRevealSecretFunc, &(cheatseq_t){ CHEAT_SEQ("iddst", 0) } },
