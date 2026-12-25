@@ -317,7 +317,7 @@ char savedescription[32];
 
 static ticcmd_t basecmd; // [crispy]
 
-static int inventoryTics;
+int inventoryTics; // [PN] shared with rewind keyframes
 static boolean InventoryMoveLeft(void);
 static boolean InventoryMoveRight(void);
 
@@ -1221,6 +1221,14 @@ static void G_DoLoadLevel(void)
     if (testcontrols)
     {
         CT_SetMessage(&players[consoleplayer], "PRESS ESCAPE TO QUIT.", false, NULL);
+    }
+
+    // [PN] Restart the autosave schedule once the level is fully loaded, but
+    // keep existing snapshots so rewind can return to the previous level.
+    // Rewind itself loads through G_InitNew() too, so skip this while restoring.
+    if (!G_RewindIsRestoring())
+    {
+        G_ResetRewind(false);
     }
 }
 
@@ -2509,7 +2517,6 @@ static void G_DoWorldDone(void)
     // [JN] jff 3/17/98 allow new level's music to be loaded
     idmusnum = -1;
     gamestate = GS_LEVEL;
-    G_ResetRewind(false);
     G_DoLoadLevel();
     gameaction = ga_nothing;
     // [JN] jff 4/12/98 clear any marks on the automap
@@ -2844,10 +2851,6 @@ void G_InitNew(skill_t skill, int episode, int map)
 
     // [crispy] CPhipps - total time for all completed levels
     totalleveltimes = 0;
-
-    // [PN] Savegame and rewind restores also pass through G_InitNew().
-    // Keep their keyframes unless the caller explicitly starts a new timeline.
-    G_ResetRewind(false);
 
     // [crispy] track intermission at end of episode
     finalintermission = false;

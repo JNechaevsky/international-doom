@@ -1082,6 +1082,14 @@ void G_DoLoadLevel (void)
     {
         CT_SetMessage(&players[consoleplayer], "Press escape to quit.", false, NULL);
     }
+
+    // [PN] Restart the autosave schedule once the level is fully loaded, but
+    // keep existing snapshots so rewind can return to the previous level.
+    // Rewind itself loads through G_InitNew() too, so skip this while restoring.
+    if (!G_RewindIsRestoring())
+    {
+        G_ResetRewind(false);
+    }
 } 
 
 static void SetJoyButtons(unsigned int buttons_mask)
@@ -2583,7 +2591,6 @@ void G_DoWorldDone (void)
     idmusnum = -1;  // [JN] jff 3/17/98 allow new level's music to be loaded
     gamestate = GS_LEVEL; 
     gamemap = wminfo.next+1; 
-    G_ResetRewind(false);
     G_DoLoadLevel (); 
     gameaction = ga_nothing; 
     AM_clearMarks();  // [JN] jff 4/12/98 clear any marks on the automap
@@ -3070,10 +3077,6 @@ G_InitNew
     totalleveltimes = 0;
     defdemotics = 0;
     demostarttic = gametic; // [crispy] fix revenant internal demo bug
-
-    // [PN] Savegame and rewind restores also pass through G_InitNew().
-    // Keep their keyframes unless the caller explicitly starts a new timeline.
-    G_ResetRewind(false);
 
     // [JN] jff 4/16/98 force marks on automap cleared every new level start
     AM_clearMarks();

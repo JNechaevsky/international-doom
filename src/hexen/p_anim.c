@@ -90,8 +90,10 @@ static boolean LevelHasLightning;
 static int NextLightningFlash;
 static int LightningFlash;
 static int *LightningLightLevels;
+static int LightningLightLevelsSize;
 // [JN] Swirling surfaces (variable names same to flat names):
 static int x_001, x_005, x_009;
+static int SwirlIndex;
 
 // CODE --------------------------------------------------------------------
 
@@ -205,11 +207,9 @@ void P_AnimateSurfaces(void)
     // [PN/JN] Set offsets for flowing effect of swirling liquids.
     if (vis_swirling_liquids)
     {
-        static int swirl_index = 0;
-
-        swirl_index  = (swirl_index + 1) & 255;
-        swirlCoord_x = SwirlFlowSine[swirl_index];
-        swirlCoord_y = SwirlFlowCosine[swirl_index];
+        SwirlIndex  = (SwirlIndex + 1) & 255;
+        swirlCoord_x = SwirlFlowSine[SwirlIndex];
+        swirlCoord_y = SwirlFlowCosine[SwirlIndex];
     }
 }
 
@@ -392,6 +392,10 @@ void P_InitLightning(void)
     int i;
     int secCount;
 
+    // [PN] The old array belonged to the previous level's PU_LEVEL memory.
+    LightningLightLevels = NULL;
+    LightningLightLevelsSize = 0;
+
     if (!P_GetMapLightning(gamemap))
     {
         LevelHasLightning = false;
@@ -420,7 +424,205 @@ void P_InitLightning(void)
     }
     LightningLightLevels = (int *) Z_Malloc(secCount * sizeof(int), PU_LEVEL,
                                             NULL);
+    LightningLightLevelsSize = secCount;
     NextLightningFlash = ((P_Random() & 15) + 5) * 35;  // don't flash at level start
+}
+
+//==========================================================================
+//
+// [PN] Rewind helpers: archive animation, lightning and sky transient state
+// that is reset by P_SetupLevel()/G_InitNew() and not stored in savegames.
+//
+//==========================================================================
+
+static int P_CountLightningSectors(void)
+{
+    int i;
+    int count = 0;
+
+    for (i = 0; i < numsectors; i++)
+    {
+        if (sectors[i].ceilingpic == skyflatnum
+         || sectors[i].special == LIGHTNING_SPECIAL
+         || sectors[i].special == LIGHTNING_SPECIAL2)
+        {
+            count++;
+        }
+    }
+
+    return count;
+}
+
+int P_GetAnimStateSize(void)
+{
+    const int secCount = P_CountLightningSectors();
+
+    return (11 + AnimDefCount * 2 + secCount * 2) * (int)sizeof(int);
+}
+
+void P_SaveAnimState(void *buffer)
+{
+    int *p = (int *)buffer;
+    int i;
+    int lightCount;
+
+    *p++ = 2;
+    *p++ = AnimDefCount;
+    *p++ = Sky1Texture;
+    *p++ = Sky2Texture;
+    *p++ = Sky1ColumnOffset;
+    *p++ = Sky2ColumnOffset;
+    *p++ = LevelHasLightning;
+    *p++ = NextLightningFlash;
+    *p++ = LightningFlash;
+    *p++ = SwirlIndex;
+    lightCount = P_CountLightningSectors();
+    *p++ = lightCount;
+
+    for (i = 0; i < AnimDefCount; i++)
+    {
+        *p++ = AnimDefs[i].tics;
+        *p++ = AnimDefs[i].currentFrameDef;
+    }
+
+    for (i = 0; i < numsectors; i++)
+    {
+        if (sectors[i].ceilingpic == skyflatnum
+         || sectors[i].special == LIGHTNING_SPECIAL
+         || sectors[i].special == LIGHTNING_SPECIAL2)
+        {
+            *p++ = sectors[i].lightlevel;
+        }
+    }
+
+    for (i = 0; i < lightCount; i++)
+    {
+        *p++ = (LevelHasLightning && LightningLightLevels != NULL
+             && i < LightningLightLevelsSize) ? LightningLightLevels[i] : 0;
+    }
+}
+
+static void P_RestoreAnimTranslations(void)
+{
+    int i;
+
+    for (i = 0; i < AnimDefCount; i++)
+    {
+        const animDef_t *const ad = &AnimDefs[i];
+
+        if (ad->type == ANIM_FLAT)
+        {
+            if (vis_swirling_liquids)
+            {
+                flattranslation[ad->index] =
+                    ad->index == x_001 ? -3 :    // Warp 2 (lava)
+                    ad->index == x_005 ? -1 :    // Swirl (water)
+                    ad->index == x_009 ? -4 :    // Warp 3 (sludge)
+                        FrameDefs[ad->currentFrameDef].index;
+            }
+            else
+            {
+                flattranslation[ad->index] =
+                    FrameDefs[ad->currentFrameDef].index;
+            }
+        }
+        else
+        {
+            texturetranslation[ad->index] =
+                FrameDefs[ad->currentFrameDef].index;
+        }
+    }
+}
+
+void P_RestoreAnimState(const void *buffer)
+{
+    const int *p = (const int *)buffer;
+    int version;
+    int animCount;
+    int savedSky1Texture;
+    int savedSky2Texture;
+    int savedSky1ColumnOffset;
+    int savedSky2ColumnOffset;
+    int savedLevelHasLightning;
+    int savedNextLightningFlash;
+    int savedLightningFlash;
+    int savedSwirlIndex;
+    int savedLightCount;
+    int currentLightCount;
+    int i;
+
+    if (buffer == NULL)
+    {
+        return;
+    }
+
+    version = *p++;
+    if (version != 2)
+    {
+        return;
+    }
+
+    animCount = *p++;
+    savedSky1Texture = *p++;
+    savedSky2Texture = *p++;
+    savedSky1ColumnOffset = *p++;
+    savedSky2ColumnOffset = *p++;
+    savedLevelHasLightning = *p++;
+    savedNextLightningFlash = *p++;
+    savedLightningFlash = *p++;
+    savedSwirlIndex = *p++;
+    savedLightCount = *p++;
+
+    Sky1Texture = savedSky1Texture;
+    Sky2Texture = savedSky2Texture;
+    Sky1ColumnOffset = savedSky1ColumnOffset;
+    Sky2ColumnOffset = savedSky2ColumnOffset;
+    LevelHasLightning = savedLevelHasLightning;
+    NextLightningFlash = savedNextLightningFlash;
+    LightningFlash = savedLightningFlash;
+    SwirlIndex = savedSwirlIndex;
+
+    if (animCount == AnimDefCount)
+    {
+        for (i = 0; i < animCount; i++)
+        {
+            AnimDefs[i].tics = *p++;
+            AnimDefs[i].currentFrameDef = *p++;
+        }
+        P_RestoreAnimTranslations();
+    }
+    else
+    {
+        p += animCount * 2;
+    }
+
+    currentLightCount = P_CountLightningSectors();
+
+    if (savedLightCount == currentLightCount)
+    {
+        for (i = 0; i < numsectors; i++)
+        {
+            if (sectors[i].ceilingpic == skyflatnum
+             || sectors[i].special == LIGHTNING_SPECIAL
+             || sectors[i].special == LIGHTNING_SPECIAL2)
+            {
+                sectors[i].lightlevel = *p++;
+            }
+        }
+
+        if (LightningLightLevels != NULL)
+        {
+            for (i = 0; i < savedLightCount; i++)
+            {
+                const int lightLevel = *p++;
+
+                if (savedLevelHasLightning && i < LightningLightLevelsSize)
+                {
+                    LightningLightLevels[i] = lightLevel;
+                }
+            }
+        }
+    }
 }
 
 //==========================================================================
