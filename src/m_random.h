@@ -45,7 +45,7 @@ typedef struct
     uint32_t id_rand_seed;
 } m_rngstate_t;
 
-extern void M_SaveRandomState (m_rngstate_t *state);
-extern void M_RestoreRandomState (const m_rngstate_t *state);
+extern void M_SaveRandomState (m_rngstate_t *const state);
+extern void M_RestoreRandomState (const m_rngstate_t *const state);
 
 extern int  m_rndindex;
