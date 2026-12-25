@@ -226,6 +226,25 @@ static void R_DrawColumnInCache
     }
 }
 
+// [JN] Vanilla Heretic allowed tall post-less patches
+// (e.g. Anathema's 420px SKY1, https://www.doomworld.com/vb/thread/159116);
+// detect them by height-byte spacing between columns.
+static boolean R_PatchIsRawLinear (const patch_t *const patch)
+{
+    const int width = SHORT(patch->width);
+    const int height = SHORT(patch->height);
+    int raw = 0, total = 0;
+
+    for (int x = 0; x + 1 < width; x++)
+    {
+        total++;
+        if (LONG(patch->columnofs[x + 1]) - LONG(patch->columnofs[x]) == height)
+            raw++;
+    }
+
+    return total > 0 && raw * 2 > total;
+}
+
 // -----------------------------------------------------------------------------
 // R_GenerateComposite
 //  [PN] Builds composite columns for a texture and reconstructs true posts from
@@ -268,6 +287,7 @@ static void R_GenerateComposite (int texnum)
     {
         const texpatch_t *const patch = &texture->patches[i];
         const patch_t *const realpatch = W_CacheLumpNum(patch->patch, PU_CACHE);
+        const boolean raw_linear = R_PatchIsRawLinear(realpatch);
 
         int x1 = patch->originx;
         int x2 = x1 + SHORT(realpatch->width);
@@ -284,6 +304,22 @@ static void R_GenerateComposite (int texnum)
         for (int x = x1; x < x2; ++x)
         {
             const unsigned ofs = (unsigned)LONG(cofs_base[x]);
+
+            if (raw_linear)
+            {
+                const int start = (int)ofs + 3;
+                int copy = (int)W_LumpLength(patch->patch) - start;
+
+                if (copy > height)
+                    copy = height;
+                if (copy > 0)
+                {
+                    memcpy(block + colofs[x], rp_base + start, (size_t)copy);
+                    memset(marks + (size_t)x * (size_t)height, 0xFF, (size_t)copy);
+                }
+                continue;
+            }
+
             const column_t *patchcol = (const column_t *)(rp_base + ofs);
 
             // [crispy] single-patched columns are normally not composited,
@@ -404,6 +440,7 @@ static void R_GenerateLookup (int texnum)
         const texpatch_t *const p = &texture->patches[i];
         const int pat = p->patch;
         const patch_t *const realpatch = W_CacheLumpNum(pat, PU_CACHE);
+        const boolean raw_linear = R_PatchIsRawLinear(realpatch);
 
         int x1 = p->originx;
         int x2 = x1 + SHORT(realpatch->width);
@@ -431,22 +468,30 @@ static void R_GenerateLookup (int texnum)
             collump[x] = (short)pat;
             colofs [x] = (unsigned)LONG(cofs_base[x]) + 3u;
 
-            // [PN] Count posts now (previously a second pass):
-            // Still Medusa-safe: walk posts until 0xff, bounded by 'limit'.
-            const column_t *col = (const column_t *)((const byte *)realpatch + LONG(cofs_base[x]));
-            const byte *const base = (const byte *)col;
-
-            while (col->topdelta != 0xff)
+            if (raw_linear)
             {
-                ++postcount[x];
+                // [JN] Post-less columns become ceil(height / 254) posts.
+                postcount[x] += (unsigned short)((height + 253) / 254);
+            }
+            else
+            {
+                // [PN] Count posts now (previously a second pass):
+                // Still Medusa-safe: walk posts until 0xff, bounded by 'limit'.
+                const column_t *col = (const column_t *)((const byte *)realpatch + LONG(cofs_base[x]));
+                const byte *const base = (const byte *)col;
 
-                // Guard against malformed columns.
-                const unsigned delta = (unsigned)((const byte *)col - base);
-                if (delta > limit)
+                while (col->topdelta != 0xff)
                 {
-                    break;
+                    ++postcount[x];
+
+                    // Guard against malformed columns.
+                    const unsigned delta = (unsigned)((const byte *)col - base);
+                    if (delta > limit)
+                    {
+                        break;
+                    }
+                    col = (const column_t *)((const byte *)col + col->length + 4);
                 }
-                col = (const column_t *)((const byte *)col + col->length + 4);
             }
         }
     }
@@ -878,10 +923,8 @@ static void R_InitTextures (void)
             }
         }
 
-        // [PN/JN] Copy texture name from the WAD definition and check if it matches
-        // any of the known sky texture names. If it is a sky,
-        // set the texture height to match the first patch's height; otherwise
-        // use the height value from the WAD definition.
+        // [JN] Sky textures and post-less tall patches use the first patch
+        // height; all other textures keep the height from the WAD definition.
         if (R_IsTextureName(texture->name, "SKY1")
         ||  R_IsTextureName(texture->name, "SKY2")
         ||  R_IsTextureName(texture->name, "SKY2A")
@@ -889,7 +932,9 @@ static void R_InitTextures (void)
         ||  R_IsTextureName(texture->name, "SKYWALL")
         ||  R_IsTextureName(texture->name, "SKYWALL2")
         ||  R_IsTextureName(texture->name, "SKYFOG")
-        ||  R_IsTextureName(texture->name, "SKYFOG2"))
+        ||  R_IsTextureName(texture->name, "SKYFOG2")
+        ||  (texture->patchcount > 0
+          && R_PatchIsRawLinear(W_CacheLumpNum(texture->patches[0].patch, PU_CACHE))))
         {
             texture->height = R_GetPatchHeight(i, 0);
         }

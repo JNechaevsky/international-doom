@@ -2149,7 +2149,9 @@ boolean V_IsPatchLump(const int lump)
 
             // Need one byte for an empty column
             // (but there's patches that don't know that!)
-            if (ofs < (unsigned int) width * 4 + 8 ||
+            // Tall post-less patches may overlap the directory end by
+            // the 3-byte post header.
+            if (ofs + 3 < (unsigned int) width * 4 + 8 ||
                 ofs >= (unsigned int) size)
             {
                 result = false;
