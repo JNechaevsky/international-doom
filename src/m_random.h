@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include <stdint.h>
 
 #include "d_mode.h"  // GameMission_t
 
@@ -34,5 +35,17 @@ extern int  P_Random (void);
 extern int  P_SubRandom (void);
 extern void M_ClearRandom (void);
 extern void M_InitRandom (GameMission_t mission);
+
+// [PN] Complete PRNG state for rewind keyframes.
+typedef struct
+{
+    int m_rndindex;
+    int p_rndindex;
+    int id_rndindex;
+    uint32_t id_rand_seed;
+} m_rngstate_t;
+
+extern void M_SaveRandomState (m_rngstate_t *const state);
+extern void M_RestoreRandomState (const m_rngstate_t *const state);
 
 extern int  m_rndindex;

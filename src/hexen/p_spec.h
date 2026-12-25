@@ -93,6 +93,11 @@ void P_InitFTAnims(void);
 void P_InitLightning(void);
 void P_ForceLightning(void);
 
+// [PN] Rewind keyframes: exact animation, lightning and sky state.
+int P_GetAnimStateSize(void);
+void P_SaveAnimState(void *buffer);
+void P_RestoreAnimState(const void *buffer);
+
 /*
 ===============================================================================
 

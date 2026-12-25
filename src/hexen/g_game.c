@@ -279,7 +279,7 @@ char savedescription[32];
 
 static ticcmd_t basecmd; // [crispy]
 
-static int inventoryTics;
+int inventoryTics; // [PN] shared with rewind keyframes
 static boolean InventoryMoveLeft(void);
 static boolean InventoryMoveRight(void);
 
@@ -1178,6 +1178,14 @@ void G_DoLoadLevel(void)
     if (testcontrols)
     {
         CT_SetMessage(&players[consoleplayer], "PRESS ESCAPE TO QUIT.", false, NULL);
+    }
+
+    // [PN] Restart the autosave schedule once the level is fully loaded, but
+    // keep existing snapshots so rewind can return to the previous level.
+    // Rewind itself loads through G_InitNew() too, so skip this while restoring.
+    if (!G_RewindIsRestoring())
+    {
+        G_ResetRewind(false);
     }
 }
 
@@ -2366,7 +2374,6 @@ void G_TeleportNewMap(int map, int position)
 void G_DoTeleportNewMap(void)
 {
     SV_MapTeleport(LeaveMap, LeavePosition);
-    G_ResetRewind(false);
     gamestate = GS_LEVEL;
     gameaction = ga_nothing;
     RebornPosition = LeavePosition;
@@ -2496,7 +2503,6 @@ void G_WorldDone(void)
 void G_DoWorldDone(void)
 {
     gamestate = GS_LEVEL;
-    G_ResetRewind(false);
     G_DoLoadLevel();
     gameaction = ga_nothing;
     viewactive = true;
@@ -2591,9 +2597,6 @@ void G_DoLoadGame(void)
         }
     }
 
-    // [PN] Keep rewind key frames when loading a savegame, allowing the
-    // player to rewind back to the previous timeline if one exists.
-    G_ResetRewind(false);
     SV_LoadGame(slot, force_load_requested);
     if (!netgame)
     {                           // Copy the base slot to the reborn slot

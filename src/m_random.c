@@ -132,6 +132,26 @@ void M_ClearRandom (void)
 }
 
 // -----------------------------------------------------------------------------
+// [PN] Complete PRNG state for rewind keyframes.
+// -----------------------------------------------------------------------------
+
+void M_SaveRandomState (m_rngstate_t *const state)
+{
+    state->m_rndindex = m_rndindex;
+    state->p_rndindex = p_rndindex;
+    state->id_rndindex = id_rndindex;
+    state->id_rand_seed = id_rand_seed;
+}
+
+void M_RestoreRandomState (const m_rngstate_t *const state)
+{
+    m_rndindex = state->m_rndindex;
+    p_rndindex = state->p_rndindex;
+    id_rndindex = state->id_rndindex;
+    id_rand_seed = state->id_rand_seed;
+}
+
+// -----------------------------------------------------------------------------
 // P_SubRandom
 //  Defined version of P_Random() - P_Random().
 //  Inspired by the same routine in Eternity, thanks haleyjd.
