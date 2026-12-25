@@ -29,7 +29,8 @@
 #define NUM_VIRTUAL_BUTTONS 11
 
 // Max allowed number of virtual mappings.
-#define MAX_VIRTUAL_BUTTONS 20
+// Two extra slots cover the trigger buttons (indices 20 and 21).
+#define MAX_VIRTUAL_BUTTONS 22
 
 // If this bit is set in a configuration file axis value, the axis is
 // not actually a joystick axis, but instead is a "button axis". This

@@ -1251,7 +1251,6 @@ boolean AM_Responder (const event_t *ev)
     int         rc;
     static int  bigstate=0;
     static char buffer[20];
-    static int  joy_wait = 0;
     int         key;
 
     key = ev->data1;
@@ -1278,31 +1277,9 @@ boolean AM_Responder (const event_t *ev)
 
     rc = false;
 
-    if (ev->type == ev_joystick && joybautomap >= 0
-    && (ev->data1 & (1 << joybautomap)) != 0 && joy_wait < I_GetTime())
-    {
-        joy_wait = I_GetTime() + 5;
-
-        if (!automapactive)
-        {
-            AM_Start ();
-            if (!automap_overlay)
-            {
-                // [JN] Redraw status bar background.
-                SB_state = -1;
-            }
-        }
-        else
-        {
-            bigstate = 0;
-            AM_Stop ();
-        }
-    }
-
     if (!automapactive)
     {
-        if (ev->type == ev_keydown && (key == key_map_toggle || key == key_map_toggle2)
-         && gamestate == GS_LEVEL)
+        if (I_Input_Activated(INPUT_MAP_TOGGLE) && gamestate == GS_LEVEL)
         {
             AM_Start ();
             if (!automap_overlay)
@@ -1312,18 +1289,187 @@ boolean AM_Responder (const event_t *ev)
             }
             rc = true;
         }
-        if (ev->type == ev_keydown && (ev->data1 == key_map_mini || ev->data1 == key_map_mini2)
-         && gamestate == GS_LEVEL)
+        if (I_Input_Activated(INPUT_MAP_MINI) && gamestate == GS_LEVEL)
         {
             automap_mini ^= 1;
             rc = true;
         }
+        return rc;
     }
-    // [crispy] zoom Automap with the mouse wheel
-    // [JN] Mouse wheel "buttons" hardcoded.
-    else if (ev->type == ev_mouse && !MenuActive && !askforquit)
+
+    // Fixed pan keys.
+    if (ev->type == ev_keydown
+     && (key == key_map_east || key == key_map_west
+      || key == key_map_north || key == key_map_south))
     {
-        if (/*mousebmapzoomout >= 0 &&*/ ev->data1 & (1 << 4 /*mousebmapzoomout*/))
+        if (!am_followplayer)
+        {
+            if (key == key_map_east)          // pan right
+            {
+                m_paninc.x = gp_flip_levels ?
+                             -FTOM(f_paninc * vid_resolution) : FTOM(f_paninc * vid_resolution);
+            }
+            else if (key == key_map_west)     // pan left
+            {
+                m_paninc.x = gp_flip_levels ?
+                             FTOM(f_paninc * vid_resolution) : -FTOM(f_paninc * vid_resolution);
+            }
+            else if (key == key_map_north)    // pan up
+            {
+                m_paninc.y = FTOM(f_paninc * vid_resolution);
+            }
+            else                              // pan down
+            {
+                m_paninc.y = -FTOM(f_paninc * vid_resolution);
+            }
+            rc = true;
+        }
+        return rc;
+    }
+
+    if (ev->type == ev_keyup)
+    {
+        if ((key == key_map_east || key == key_map_west) && !am_followplayer)
+        {
+            m_paninc.x = 0;
+        }
+        else if ((key == key_map_north || key == key_map_south) && !am_followplayer)
+        {
+            m_paninc.y = 0;
+        }
+    }
+
+    if (!mousewheelzoom
+     && (I_Input_Deactivated(INPUT_MAP_ZOOMIN) || I_Input_Deactivated(INPUT_MAP_ZOOMOUT)))
+    {
+        mtof_zoommul = FRACUNIT;
+        ftom_zoommul = FRACUNIT;
+    }
+
+    if (I_Input_Activated(INPUT_MAP_ZOOMOUT))  // zoom out
+    {
+        const boolean mousewheel = ev->type == ev_mouse
+            && (ev->data1 & ((1 << 3) | (1 << 4))) != 0;
+
+        mtof_zoommul = mousewheel ? m_zoomout_mouse : m_zoomout;
+        ftom_zoommul = mousewheel ? m_zoomin_mouse : m_zoomin;
+        curr_mtof_zoommul = mtof_zoommul;
+        mousewheelzoom = mousewheel;
+        rc = true;
+    }
+    else if (I_Input_Activated(INPUT_MAP_ZOOMIN))   // zoom in
+    {
+        const boolean mousewheel = ev->type == ev_mouse
+            && (ev->data1 & ((1 << 3) | (1 << 4))) != 0;
+
+        mtof_zoommul = mousewheel ? m_zoomin_mouse : m_zoomin;
+        ftom_zoommul = mousewheel ? m_zoomout_mouse : m_zoomout;
+        curr_mtof_zoommul = mtof_zoommul;
+        mousewheelzoom = mousewheel;
+        rc = true;
+    }
+    else if (I_Input_Activated(INPUT_MAP_TOGGLE))   // toggle map (tab)
+    {
+        bigstate = 0;
+        AM_Stop ();
+        rc = true;
+    }
+    else if (I_Input_Activated(INPUT_MAP_MAXZOOM))
+    {
+        bigstate = !bigstate;
+
+        if (bigstate)
+        {
+            AM_saveScaleAndLoc();
+            AM_minOutWindowScale();
+        }
+        else
+        {
+            AM_restoreScaleAndLoc();
+        }
+        rc = true;
+    }
+    else if (I_Input_Activated(INPUT_MAP_FOLLOW))
+    {
+        am_followplayer = !am_followplayer;
+
+        CT_SetMessage(plr, DEH_String(am_followplayer ?
+                      AMSTR_FOLLOWON : AMSTR_FOLLOWOFF), false, NULL);
+        rc = true;
+    }
+    else if (I_Input_Activated(INPUT_MAP_GRID))
+    {
+        am_grid = !am_grid;
+
+        CT_SetMessage(plr, DEH_String(am_grid ?
+                      AMSTR_GRIDON : AMSTR_GRIDOFF), false, NULL);
+        rc = true;
+    }
+    else if (I_Input_Activated(INPUT_MAP_MARK))
+    {
+        M_snprintf(buffer, sizeof(buffer), "%s %d",
+                   DEH_String(AMSTR_MARKEDSPOT), markpointnum);
+        CT_SetMessage(plr, buffer, false, NULL);
+        AM_addMark();
+        rc = true;
+    }
+    else if (I_Input_Activated(INPUT_MAP_CLEARMARK) && markpointnum > 0)
+    {
+        // [JN] Clear all mark by holding "run" button and pressing "clear mark".
+        if (speedkeydown())
+        {
+            AM_ClearMarks();
+            CT_SetMessage(plr, DEH_String(AMSTR_MARKSCLEARED), false, NULL);
+        }
+        else
+        {
+            markpointnum--;
+            M_snprintf(buffer, sizeof(buffer), "%s %d",
+                    DEH_String(AMSTR_MARKCLEARED), markpointnum);
+            CT_SetMessage(plr, buffer, false, NULL);
+        }
+        rc = true;
+    }
+    else if (I_Input_Activated(INPUT_MAP_ROTATE))
+    {
+        // [JN] Automap rotate mode.
+        automap_rotate = !automap_rotate;
+        CT_SetMessage(plr, DEH_String(automap_rotate ?
+                      ID_AUTOMAPROTATE_ON : ID_AUTOMAPROTATE_OFF), false, NULL);
+        rc = true;
+    }
+    else if (I_Input_Activated(INPUT_MAP_OVERLAY))
+    {
+        // [JN] Automap overlay mode.
+        automap_overlay = !automap_overlay;
+        CT_SetMessage(plr, DEH_String(automap_overlay ? ID_AUTOMAPOVERLAY_ON :
+                                                        ID_AUTOMAPOVERLAY_OFF), false, NULL);
+        // [JN] Redraw status bar background.
+        SB_state = -1;
+        AM_initOverlayMode();
+        rc = true;
+    }
+    else if (I_Input_Activated(INPUT_MAP_MOUSEPAN))
+    {
+        // [PN] Mouse panning mode.
+        automap_mouse_pan = !automap_mouse_pan;
+        CT_SetMessage(plr, DEH_String(automap_mouse_pan ?
+                      ID_AUTOMAPMOUSEPAN_ON : ID_AUTOMAPMOUSEPAN_OFF), false, NULL);
+        rc = true;
+    }
+    else if (I_Input_Activated(INPUT_MAP_HIGHLIGHT))
+    {
+        // [PN] CRL - Sector/line tag highlight ("tag finder").
+        AM_HighlightByTag();
+        rc = true;
+    }
+
+    // [PN] Mouse wheel fallback: only when the wheel is not bound to any
+    // automap action, so generic bindings take priority.  Mouse panning
+    // remains available regardless.
+    if (!rc && ev->type == ev_mouse && !MenuActive && !askforquit)
+    {
+        if (ev->data1 & (1 << 4))
         {
             mtof_zoommul = m_zoomout_mouse;
             ftom_zoommul = m_zoomin_mouse;
@@ -1331,8 +1477,7 @@ boolean AM_Responder (const event_t *ev)
             mousewheelzoom = true;
             rc = true;
         }
-        else
-        if (/*mousebmapzoomin >= 0 &&*/ ev->data1 & (1 << 3 /*mousebmapzoomin*/))
+        else if (ev->data1 & (1 << 3))
         {
             mtof_zoommul = m_zoomin_mouse;
             ftom_zoommul = m_zoomout_mouse;
@@ -1340,13 +1485,9 @@ boolean AM_Responder (const event_t *ev)
             mousewheelzoom = true;
             rc = true;
         }
-        else // [PN] Move the map window by using the mouse
-        if (!am_followplayer && automap_mouse_pan && (ev->data2 || ev->data3))
+        // [PN] Move the map window by using the mouse
+        else if (!am_followplayer && automap_mouse_pan && (ev->data2 || ev->data3))
         {
-            // [PN] Accumulate raw screen-space movement with a sub-pixel
-            // carry: slow, smooth motion used to floor to 0 through the
-            // per-event >> 5. Flip inversion and rotate-mode conversion
-            // happen at consumption, in AM_MousePanning().
             mouse_pan_sub_x += (int64_t) ev->data2 * vid_resolution * mouse_x_sensitivity;
             mouse_pan_sub_y += (int64_t) ev->data3 * vid_resolution * mouse_y_sensitivity;
 
@@ -1360,197 +1501,6 @@ boolean AM_Responder (const event_t *ev)
             mouse_pan_y += pan_y;
 
             rc = true;
-        }
-    }
-    else if (ev->type == ev_keydown)
-    {
-        rc = true;
-
-        if (key == key_map_east)          // pan right
-        {
-            if (!am_followplayer)
-            {
-                m_paninc.x = gp_flip_levels ?
-                             -FTOM(f_paninc * vid_resolution) : FTOM(f_paninc * vid_resolution);
-            }
-            else
-            {
-                rc = false;
-            }
-        }
-        else if (key == key_map_west)     // pan left
-        {
-            if (!am_followplayer)
-            {
-                m_paninc.x = gp_flip_levels ?
-                             FTOM(f_paninc * vid_resolution) : -FTOM(f_paninc * vid_resolution);
-            }
-            else
-            {
-                rc = false;
-            }
-        }
-        else if (key == key_map_north)    // pan up
-        {
-            if (!am_followplayer)
-            {
-                m_paninc.y = FTOM(f_paninc * vid_resolution);
-            }
-            else
-            {
-                rc = false;
-            }
-        }
-        else if (key == key_map_south)    // pan down
-        {
-            if (!am_followplayer)
-            {
-                m_paninc.y = -FTOM(f_paninc * vid_resolution);
-            }
-            else
-            {
-                rc = false;
-            }
-        }
-        else if (key == key_map_zoomout || key == key_map_zoomout2)  // zoom out
-        {
-            mtof_zoommul = m_zoomout;
-            ftom_zoommul = m_zoomin;
-            curr_mtof_zoommul = mtof_zoommul;
-        }
-        else if (key == key_map_zoomin || key == key_map_zoomin2)   // zoom in
-        {
-            mtof_zoommul = m_zoomin;
-            ftom_zoommul = m_zoomout;
-            curr_mtof_zoommul = mtof_zoommul;
-        }
-        else if (key == key_map_toggle || key == key_map_toggle2)   // toggle map (tab)
-        {
-            bigstate = 0;
-            AM_Stop ();
-        }
-        else if (key == key_map_maxzoom || key == key_map_maxzoom2)
-        {
-            bigstate = !bigstate;
-
-            if (bigstate)
-            {
-                AM_saveScaleAndLoc();
-                AM_minOutWindowScale();
-            }
-            else
-            {
-                AM_restoreScaleAndLoc();
-            }
-        }
-        else if (key == key_map_follow || key == key_map_follow2)
-        {
-            am_followplayer = !am_followplayer;
-
-            CT_SetMessage(plr, DEH_String(am_followplayer ?
-                          AMSTR_FOLLOWON : AMSTR_FOLLOWOFF), false, NULL);
-        }
-        else if (key == key_map_grid || key == key_map_grid2)
-        {
-            am_grid = !am_grid;
-
-            CT_SetMessage(plr, DEH_String(am_grid ?
-                          AMSTR_GRIDON : AMSTR_GRIDOFF), false, NULL);
-        }
-        else if (key == key_map_mark || key == key_map_mark2)
-        {
-            M_snprintf(buffer, sizeof(buffer), "%s %d",
-                       DEH_String(AMSTR_MARKEDSPOT), markpointnum);
-            CT_SetMessage(plr, buffer, false, NULL);
-            AM_addMark();
-        }
-        else if ((key == key_map_clearmark || key == key_map_clearmark2) && markpointnum > 0)
-        {
-            // [JN] Clear all mark by holding "run" button and pressing "clear mark".
-            if (speedkeydown())
-            {
-                AM_ClearMarks();
-                CT_SetMessage(plr, DEH_String(AMSTR_MARKSCLEARED), false, NULL);
-            }
-            else
-            {
-                markpointnum--;
-                M_snprintf(buffer, sizeof(buffer), "%s %d",
-                        DEH_String(AMSTR_MARKCLEARED), markpointnum);
-                CT_SetMessage(plr, buffer, false, NULL);
-            }
-        }
-        else if (key == key_map_rotate || key == key_map_rotate2)
-        {
-            // [JN] Automap rotate mode.
-            automap_rotate = !automap_rotate;
-            CT_SetMessage(plr, DEH_String(automap_rotate ?
-                          ID_AUTOMAPROTATE_ON : ID_AUTOMAPROTATE_OFF), false, NULL);
-        }
-        else if (key == key_map_overlay || key == key_map_overlay2)
-        {
-            // [JN] Automap overlay mode.
-            automap_overlay = !automap_overlay;
-            CT_SetMessage(plr, DEH_String(automap_overlay ? ID_AUTOMAPOVERLAY_ON :
-                                                            ID_AUTOMAPOVERLAY_OFF), false, NULL);
-            // [JN] Redraw status bar background.
-            SB_state = -1;
-            AM_initOverlayMode();
-        }
-        else if (key == key_map_mousepan || key == key_map_mousepan2)
-        {
-            // [PN] Mouse panning mode.
-            automap_mouse_pan = !automap_mouse_pan;
-            CT_SetMessage(plr, DEH_String(automap_mouse_pan ?
-                          ID_AUTOMAPMOUSEPAN_ON : ID_AUTOMAPMOUSEPAN_OFF), false, NULL);
-
-        }
-        else if (key == key_map_highlight || key == key_map_highlight2)
-        {
-            // [PN] CRL - Sector/line tag highlight ("tag finder").
-            AM_HighlightByTag();
-        }
-        else
-        {
-            rc = false;
-        }
-    }
-    else if (ev->type == ev_keyup)
-    {
-        rc = false;
-
-        if (key == key_map_east)
-        {
-            if (!am_followplayer)
-            {
-                m_paninc.x = 0;
-            }
-        }
-        else if (key == key_map_west)
-        {
-            if (!am_followplayer)
-            {
-                m_paninc.x = 0;
-            }
-        }
-        else if (key == key_map_north)
-        {
-            if (!am_followplayer)
-            {
-                m_paninc.y = 0;
-            }
-        }
-        else if (key == key_map_south)
-        {
-            if (!am_followplayer)
-            {
-                m_paninc.y = 0;
-            }
-        }
-        else if (key == key_map_zoomout || key == key_map_zoomin || key == key_map_zoomout2 || key == key_map_zoomin2)
-        {
-            mtof_zoommul = FRACUNIT;
-            ftom_zoommul = FRACUNIT;
         }
     }
 

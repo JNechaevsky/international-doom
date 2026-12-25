@@ -16,262 +16,244 @@
 // GNU General Public License for more details.
 //
 
+//
+// DESCRIPTION:
+//  Controls: fixed keys, settings and unified action-based input bindings
+//  (shared by Doom, Heretic and Hexen).
+//
 
 #pragma once
 
+#include "doomtype.h"
+#include "d_event.h"
+
 
 //
-// Keyboard controls
+// Fixed special keys, not available for rebinding.
 //
 
-// Movement
+extern const int key_menu_activate;
+extern const int key_menu_up;
+extern const int key_menu_down;
+extern const int key_menu_left;
+extern const int key_menu_right;
+extern const int key_menu_back;
+extern const int key_menu_forward;
+extern const int key_menu_confirm;
+extern const int key_menu_abort;
+extern const int key_menu_incscreen;
+extern const int key_menu_decscreen;
+extern const int key_menu_del;
 
-extern int key_up, key_up2;
-extern int key_down, key_down2;
-extern int key_right, key_right2;
-extern int key_left, key_left2;
-extern int key_strafeleft, key_strafeleft2;
-extern int key_straferight, key_straferight2;
-extern int key_speed, key_speed2;
-extern int key_strafe, key_strafe2;
-extern int key_jump, key_jump2; // Hexen
-extern int key_180turn, key_180turn2;
+// Fixed automap pan keys.
+extern const int key_map_north;
+extern const int key_map_south;
+extern const int key_map_east;
+extern const int key_map_west;
 
-// Action
-
-extern int key_fire, key_fire2;
-extern int key_use, key_use2;
-
-// View
-
-extern int key_lookup, key_lookup2;
-extern int key_lookdown, key_lookdown2;
-extern int key_lookcenter, key_lookcenter2;
-
-// Flying
-
-extern int key_flyup, key_flyup2;
-extern int key_flydown, key_flydown2;
-extern int key_flycenter, key_flycenter2;
-
-// Inventory
-
-extern int key_invleft, key_invleft2;
-extern int key_invright, key_invright2;
-extern int key_useartifact, key_useartifact2;
-
-// Advanced movement
+//
+// Settings.
+//
 
 extern int always_run;
-extern int key_autorun, key_autorun2;
-extern int key_mouse_look, key_mouse_look2; // [crispy]
-extern int key_novert, key_novert2;
-
-// Special keys
-
-extern int key_prevlevel, key_prevlevel2;         // [PN]
-extern int key_nextlevel, key_nextlevel2;         // [crispy]
-extern int key_reloadlevel, key_reloadlevel2;     // [crispy]
-extern int key_demospeed, key_demospeed2;         // [crispy]
-extern int key_flip_levels, key_flip_levels2;     // [crispy]
-extern int key_widget_enable, key_widget_enable2;
-
-// Special modes
-
-extern int key_spectator, key_spectator2; // RestlessRodent -- CRL
-extern int key_freeze, key_freeze2;
-extern int key_notarget, key_notarget2;
-extern int key_buddha, key_buddha2;
-extern int key_shorttics, key_shorttics2;
-extern int key_speed_up, key_speed_up2;       // [PN]
-extern int key_speed_down, key_speed_down2;   // [PN]
-extern int key_speed_reset, key_speed_reset2; // [PN]
-extern int key_rewind, key_rewind2;           // [PN]
-
-// Weapons
-
-extern int key_weapon1, key_weapon1_2;
-extern int key_weapon2, key_weapon2_2;
-extern int key_weapon3, key_weapon3_2;
-extern int key_weapon4, key_weapon4_2;
-extern int key_weapon5, key_weapon5_2;
-extern int key_weapon6, key_weapon6_2;
-extern int key_weapon7, key_weapon7_2;
-extern int key_weapon8, key_weapon8_2;
-extern int key_prevweapon, key_prevweapon2;
-extern int key_nextweapon, key_nextweapon2;
-
-// Artifacts
-
-extern int key_arti_quartz, key_arti_quartz2;
-extern int key_arti_urn, key_arti_urn2;
-extern int key_arti_bomb, key_arti_bomb2;
-extern int key_arti_tome, key_arti_tome2;
-extern int key_arti_ring, key_arti_ring2;
-extern int key_arti_chaosdevice, key_arti_chaosdevice2;
-extern int key_arti_shadowsphere, key_arti_shadowsphere2;
-extern int key_arti_wings, key_arti_wings2;
-extern int key_arti_torch, key_arti_torch2;
-extern int key_arti_morph, key_arti_morph2;
-extern int key_arti_health, key_arti_health2;
-extern int key_arti_poisonbag, key_arti_poisonbag2;
-extern int key_arti_blastradius, key_arti_blastradius2;
-extern int key_arti_teleport, key_arti_teleport2;
-extern int key_arti_teleportother, key_arti_teleportother2;
-extern int key_arti_egg, key_arti_egg2;
-extern int key_arti_invulnerability, key_arti_invulnerability2;
-extern int key_arti_servant, key_arti_servant2;
-extern int key_arti_bracers, key_arti_bracers2;
-extern int key_arti_boots, key_arti_boots2;
-extern int key_arti_krater, key_arti_krater2;
-extern int key_arti_incant, key_arti_incant2;
-extern int key_arti_all, key_arti_all2;
-
-// Automap
-
-extern int key_map_toggle, key_map_toggle2;
-extern int key_map_mini, key_map_mini2;
-extern int key_map_zoomin, key_map_zoomin2;
-extern int key_map_zoomout, key_map_zoomout2;
-extern int key_map_maxzoom, key_map_maxzoom2;
-extern int key_map_follow, key_map_follow2;
-extern int key_map_rotate, key_map_rotate2;
-extern int key_map_overlay, key_map_overlay2;
-extern int key_map_mousepan, key_map_mousepan2;
-extern int key_map_highlight, key_map_highlight2;
-extern int key_map_grid, key_map_grid2;
-extern int key_map_mark, key_map_mark2;
-extern int key_map_clearmark, key_map_clearmark2;
-extern int key_map_north;
-extern int key_map_south;
-extern int key_map_east;
-extern int key_map_west;
-
-// Function keys
-
-extern int key_menu_help, key_menu_help2;
-extern int key_menu_save, key_menu_save2;
-extern int key_menu_load, key_menu_load2;
-extern int key_menu_volume, key_menu_volume2;
-extern int key_menu_detail, key_menu_detail2;
-extern int key_menu_qsave, key_menu_qsave2;
-extern int key_menu_endgame, key_menu_endgame2;
-extern int key_menu_messages, key_menu_messages2;
-extern int key_menu_qload, key_menu_qload2;
-extern int key_menu_quit, key_menu_quit2;
-extern int key_menu_gammad, key_menu_gammad2;
-extern int key_menu_gamma, key_menu_gamma2;
-extern int key_spy, key_spy2;
-
-// Shortcut keys
-
-extern int key_pause, key_pause2;
-extern int key_menu_screenshot, key_menu_screenshot2;
-extern int key_menu_cleanshot, key_menu_cleanshot2;
-extern int key_message_refresh, key_message_refresh2;
-extern int key_message_refresh_hr, key_message_refresh_hr2;
-extern int key_demo_quit, key_demo_quit2;
-extern int key_switch_ost, key_switch_ost2;
-
-// Multiplayer
-
-extern int key_multi_msg, key_multi_msg2;
-extern int key_multi_msgplayer[8], key_multi_msgplayer2[8];
-
-// Special menu keys, not available for rebinding
-
-extern int key_menu_activate;
-extern int key_menu_up;
-extern int key_menu_down;
-extern int key_menu_left;
-extern int key_menu_right;
-extern int key_menu_back;
-extern int key_menu_forward;
-extern int key_menu_confirm;
-extern int key_menu_abort;
-extern int key_menu_incscreen;
-extern int key_menu_decscreen;
-extern int key_menu_del; // [crispy]
-
-//
-// Mouse controls
-//
-
-extern int mousebfire, mousebfire2;
-extern int mousebforward, mousebforward2;
-extern int mousebbackward, mousebbackward2;
-extern int mousebuse, mousebuse2;
-extern int mousebjump, mousebjump2;
-extern int mousebspeed, mousebspeed2;
-extern int mousebstrafe, mousebstrafe2;
-extern int mousebstrafeleft, mousebstrafeleft2;
-extern int mousebstraferight, mousebstraferight2;
-extern int mousebprevweapon, mousebprevweapon2;
-extern int mousebnextweapon, mousebnextweapon2;
-extern int mousebinvleft, mousebinvleft2;
-extern int mousebinvright, mousebinvright2;
-extern int mousebuseartifact, mousebuseartifact2;
-
-extern int mouseb_arti_quartz, mouseb_arti_quartz2;
-extern int mouseb_arti_urn, mouseb_arti_urn2;
-extern int mouseb_arti_bomb, mouseb_arti_bomb2;
-extern int mouseb_arti_tome, mouseb_arti_tome2;
-extern int mouseb_arti_ring, mouseb_arti_ring2;
-extern int mouseb_arti_chaosdevice, mouseb_arti_chaosdevice2;
-extern int mouseb_arti_shadowsphere, mouseb_arti_shadowsphere2;
-extern int mouseb_arti_wings, mouseb_arti_wings2;
-extern int mouseb_arti_torch, mouseb_arti_torch2;
-extern int mouseb_arti_morph, mouseb_arti_morph2;
-
-extern int mouseb_arti_health, mouseb_arti_health2;
-extern int mouseb_arti_poisonbag, mouseb_arti_poisonbag2;
-extern int mouseb_arti_blastradius, mouseb_arti_blastradius2;
-extern int mouseb_arti_teleport, mouseb_arti_teleport2;
-extern int mouseb_arti_teleportother, mouseb_arti_teleportother2;
-extern int mouseb_arti_egg, mouseb_arti_egg2;
-extern int mouseb_arti_invulnerability, mouseb_arti_invulnerability2;
-extern int mouseb_arti_servant, mouseb_arti_servant2;
-extern int mouseb_arti_bracers, mouseb_arti_bracers2;
-extern int mouseb_arti_boots, mouseb_arti_boots2;
-extern int mouseb_arti_krater, mouseb_arti_krater2;
-extern int mouseb_arti_incant, mouseb_arti_incant2;
-extern int mouseb_arti_all, mouseb_arti_all2;
-
-// Control whether if a mouse button is double clicked,
-// it acts like "use" has been pressed.
-
 extern int mouse_dclick_use;
-
-//
-// Joystick controls
-//
-
-extern int joybfire;
-extern int joybstrafe;
-extern int joybuse;
-extern int joybspeed;
-extern int joybstrafeleft;
-extern int joybstraferight;
-extern int joybprevweapon;
-extern int joybnextweapon;
-extern int joybmenu;
-extern int joybautomap;
-extern int joybjump;
-extern int joybuseartifact;
-extern int joybinvleft;
-extern int joybinvright;
-extern int joybflyup;
-extern int joybflydown;
-extern int joybflycenter;
-
-//
-// Allow artifacts to be used when the run key is held down.
-//
-
 extern int ctrl_noartiskip;
 
+//
+// Unified action-based input bindings (shared by Doom, Heretic and Hexen).
+//
 
-extern void M_BindControls (void);
-extern void M_BindHereticControls (void);
-extern void M_BindHexenControls (void);
-extern void M_BindChatControls (unsigned int num_players);
+// Shared action identifiers.  Each game's input_actions[] table uses
+// the subset relevant to that game.
+
+typedef enum
+{
+    INPUT_180TURN = 1,
+    INPUT_ARTI_ALL = 2,
+    INPUT_ARTI_BLASTRADIUS = 3,
+    INPUT_ARTI_BOMB = 4,
+    INPUT_ARTI_BOOTS = 5,
+    INPUT_ARTI_BRACERS = 6,
+    INPUT_ARTI_CHAOSDEVICE = 7,
+    INPUT_ARTI_EGG = 8,
+    INPUT_ARTI_HEALTH = 9,
+    INPUT_ARTI_INCANT = 10,
+    INPUT_ARTI_INVULNERABILITY = 11,
+    INPUT_ARTI_KRATER = 12,
+    INPUT_ARTI_MORPH = 13,
+    INPUT_ARTI_POISONBAG = 14,
+    INPUT_ARTI_QUARTZ = 15,
+    INPUT_ARTI_RING = 16,
+    INPUT_ARTI_SERVANT = 17,
+    INPUT_ARTI_SHADOWSPHERE = 18,
+    INPUT_ARTI_TELEPORT = 19,
+    INPUT_ARTI_TELEPORTOTHER = 20,
+    INPUT_ARTI_TOME = 21,
+    INPUT_ARTI_TORCH = 22,
+    INPUT_ARTI_URN = 23,
+    INPUT_ARTI_WINGS = 24,
+    INPUT_AUTORUN = 25,
+    INPUT_BUDDHA = 26,
+    INPUT_DEMOSPEED = 27,
+    INPUT_DEMO_QUIT = 28,
+    INPUT_DOWN = 29,
+    INPUT_FIRE = 30,
+    INPUT_FLIP_LEVELS = 31,
+    INPUT_FLYCENTER = 32,
+    INPUT_FLYDOWN = 33,
+    INPUT_FLYUP = 34,
+    INPUT_FREEZE = 35,
+    INPUT_INVLEFT = 36,
+    INPUT_INVRIGHT = 37,
+    INPUT_JUMP = 38,
+    INPUT_LEFT = 39,
+    INPUT_LOOKCENTER = 40,
+    INPUT_LOOKDOWN = 41,
+    INPUT_LOOKUP = 42,
+    INPUT_MAP_CLEARMARK = 43,
+    INPUT_MAP_FOLLOW = 44,
+    INPUT_MAP_GRID = 45,
+    INPUT_MAP_HIGHLIGHT = 46,
+    INPUT_MAP_MARK = 47,
+    INPUT_MAP_MAXZOOM = 48,
+    INPUT_MAP_MINI = 49,
+    INPUT_MAP_MOUSEPAN = 50,
+    INPUT_MAP_OVERLAY = 51,
+    INPUT_MAP_ROTATE = 52,
+    INPUT_MAP_TOGGLE = 53,
+    INPUT_MAP_ZOOMIN = 54,
+    INPUT_MAP_ZOOMOUT = 55,
+    INPUT_MENU_CLEANSHOT = 56,
+    INPUT_MENU_DETAIL = 57,
+    INPUT_MENU_ENDGAME = 58,
+    INPUT_MENU_GAMMA = 59,
+    INPUT_MENU_GAMMAD = 60,
+    INPUT_MENU_HELP = 61,
+    INPUT_MENU_LOAD = 62,
+    INPUT_MENU_MESSAGES = 63,
+    INPUT_MENU_QLOAD = 64,
+    INPUT_MENU_QSAVE = 65,
+    INPUT_MENU_QUIT = 66,
+    INPUT_MENU_SAVE = 67,
+    INPUT_MENU_SCREENSHOT = 68,
+    INPUT_MENU_VOLUME = 69,
+    INPUT_MESSAGE_REFRESH = 70,
+    INPUT_MOUSE_LOOK = 71,
+    INPUT_MULTI_MSG = 72,
+    INPUT_MULTI_MSGPLAYER1 = 73,
+    INPUT_MULTI_MSGPLAYER2 = 74,
+    INPUT_MULTI_MSGPLAYER3 = 75,
+    INPUT_MULTI_MSGPLAYER4 = 76,
+    INPUT_MULTI_MSGPLAYER5 = 77,
+    INPUT_MULTI_MSGPLAYER6 = 78,
+    INPUT_MULTI_MSGPLAYER7 = 79,
+    INPUT_MULTI_MSGPLAYER8 = 80,
+    INPUT_NEXTLEVEL = 81,
+    INPUT_NEXTWEAPON = 82,
+    INPUT_NOTARGET = 83,
+    INPUT_NOVERT = 84,
+    INPUT_PAUSE = 85,
+    INPUT_PREVLEVEL = 86,
+    INPUT_PREVWEAPON = 87,
+    INPUT_RELOADLEVEL = 88,
+    INPUT_REWIND = 89,
+    INPUT_RIGHT = 90,
+    INPUT_SHORTTICS = 91,
+    INPUT_SPECTATOR = 92,
+    INPUT_SPEED = 93,
+    INPUT_SPEED_DOWN = 94,
+    INPUT_SPEED_RESET = 95,
+    INPUT_SPEED_UP = 96,
+    INPUT_SPY = 97,
+    INPUT_STRAFE = 98,
+    INPUT_STRAFELEFT = 99,
+    INPUT_STRAFERIGHT = 100,
+    INPUT_SWITCH_OST = 101,
+    INPUT_UP = 102,
+    INPUT_USE = 103,
+    INPUT_USEARTIFACT = 104,
+    INPUT_WEAPON1 = 105,
+    INPUT_WEAPON2 = 106,
+    INPUT_WEAPON3 = 107,
+    INPUT_WEAPON4 = 108,
+    INPUT_WEAPON5 = 109,
+    INPUT_WEAPON6 = 110,
+    INPUT_WEAPON7 = 111,
+    INPUT_WEAPON8 = 112,
+    INPUT_WIDGET_ENABLE = 113,
+} input_action_id_t;
+
+#define INPUT_MAX_BINDS     5
+#define INPUT_MAX_ACTIONS   1024
+
+typedef enum
+{
+    INPUT_TYPE_NONE,
+    INPUT_TYPE_KEY,
+    INPUT_TYPE_MOUSE,
+    INPUT_TYPE_GAMEPAD,
+} input_type_t;
+
+typedef enum
+{
+    INPUT_GROUP_GLOBAL,
+    INPUT_GROUP_AUTOMAP,
+    INPUT_GROUP_CHAT,
+} input_group_t;
+
+typedef struct
+{
+    unsigned char type;
+    int value;
+} input_bind_t;
+
+typedef struct
+{
+    int id;
+    const char *config_name;
+    const void *menu;
+    int menu_item;
+    unsigned char group;
+    input_bind_t defaults[INPUT_MAX_BINDS];
+} input_action_t;
+
+extern const input_action_t input_actions[];
+extern const int input_action_count;
+
+// Physical device state, supplied by each game's g_game.c.
+
+boolean G_KeyHeld(int key);
+boolean G_MouseHeld(int button);
+boolean G_JoyHeld(int button);
+
+// Lifecycle and configuration.
+
+void M_BindControls (void);
+void I_Input_Init(void);
+void I_Input_BindVariables(void);
+void I_Input_ResetDefaults(void);
+void I_Input_ClearAction(int action);
+void I_Input_ParseConfig(int action, const char *value);
+void I_Input_FormatConfig(int action, char *buf, size_t buflen);
+
+// Binding menu helpers.
+
+boolean I_Input_IsCapturing(void);
+boolean I_Input_IsCapturingAction(int action);
+void I_Input_BeginCapture(int action);
+void I_Input_CancelCapture(void);
+boolean I_Input_CaptureEvent(const event_t *ev);
+int I_Input_FindByMenuItem(const void *menu, int item);
+
+boolean I_Input_ActionEmpty(int action);
+boolean I_Input_ActionMouseActive(int action);
+const char *I_Input_ActionDisplay(int action);
+const char *I_Input_ActionDisplayRaven(int action);
+
+// Runtime input state.
+
+void I_Input_TrackEvent(const event_t *ev);
+boolean I_Input_Active(int action);
+boolean I_Input_Activated(int action);
+boolean I_Input_Deactivated(int action);
+void I_Input_Consume(int action);

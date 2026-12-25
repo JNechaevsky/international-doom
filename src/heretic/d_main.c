@@ -119,6 +119,8 @@ void D_ProcessEvents(void)
 
     while ((ev = D_PopEvent()) != NULL)
     {
+        I_Input_TrackEvent(ev);
+
         if (F_Responder(ev))
         {
             continue;
@@ -989,18 +991,9 @@ static void D_BindVariables(void)
     I_BindSoundVariables();
 
     M_BindControls();
-    M_BindHereticControls();
-    M_BindChatControls(MAXPLAYERS);
-
-    key_multi_msgplayer[0] = CT_KEY_GREEN;
-    key_multi_msgplayer[1] = CT_KEY_YELLOW;
-    key_multi_msgplayer[2] = CT_KEY_RED;
-    key_multi_msgplayer[3] = CT_KEY_BLUE;
-
     NET_BindVariables();
 
     // [JN] Game-dependent variables:
-    M_BindIntVariableKeybind("key_message_refresh", &key_message_refresh_hr, "key_message_refresh2", &key_message_refresh_hr2);
     M_BindIntVariable("sfx_volume",             &snd_MaxVolume);
     M_BindIntVariable("music_volume",           &snd_MusicVolume);
     //M_BindIntVariable("graphical_startup",      &graphical_startup);

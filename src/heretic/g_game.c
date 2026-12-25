@@ -49,10 +49,6 @@
 #include "id_func.h"
 
 
-// Macros
-
-#define AM_STARTKEY     9
-
 // Functions
 
 static void G_ReadDemoTiccmd(ticcmd_t *const cmd);
@@ -224,19 +220,14 @@ void G_CRL_ChangeGameSpeed (int direction, boolean show_message)
     CT_SetMessage(&players[consoleplayer], msg, false, NULL);
 }
 
-typedef struct {
-    int *primary;
-    int *secondary;
-} weapon_keys_pair_t;
-
-static weapon_keys_pair_t weapon_keys[] = {
-    { &key_weapon1, &key_weapon1_2 },
-    { &key_weapon2, &key_weapon2_2 },
-    { &key_weapon3, &key_weapon3_2 },
-    { &key_weapon4, &key_weapon4_2 },
-    { &key_weapon5, &key_weapon5_2 },
-    { &key_weapon6, &key_weapon6_2 },
-    { &key_weapon7, &key_weapon7_2 }
+static const int weapon_keys[] = {
+    INPUT_WEAPON1,
+    INPUT_WEAPON2,
+    INPUT_WEAPON3,
+    INPUT_WEAPON4,
+    INPUT_WEAPON5,
+    INPUT_WEAPON6,
+    INPUT_WEAPON7,
 };
 
 // Set to -1 or +1 to switch to the previous or next weapon.
@@ -281,11 +272,6 @@ int dclicktime2, dclickstate2, dclicks2;
 // guarantees the press is visible for at least one ticcmd.
 static boolean mousebutton_latch_array[MAX_MOUSE_BUTTONS + 1];
 static boolean *mousebutton_latch = &mousebutton_latch_array[1]; // allow [-1]
-static inline boolean mouse_buttons(int btn1, int btn2)
-{
-    return (mousebuttons[btn1] || mousebutton_latch[btn1] ||
-            mousebuttons[btn2] || mousebutton_latch[btn2]);
-}
 
 // [crispy] for rounding error
 typedef struct carry_s
@@ -299,13 +285,29 @@ typedef struct carry_s
 static carry_t prevcarry;
 static carry_t carry;
 
-#define MAX_JOY_BUTTONS 20
+#define MAX_JOY_BUTTONS 22
 
 int joyxmove, joyymove;         // joystick values are repeated
 int joystrafemove;
 int joylook;
 boolean joyarray[MAX_JOY_BUTTONS + 1];
 boolean *joybuttons = &joyarray[1];     // allow [-1]
+
+boolean G_KeyHeld(int key)
+{
+    return key >= 0 && key < NUMKEYS && gamekeydown[key];
+}
+
+boolean G_MouseHeld(int button)
+{
+    return button >= 0 && button < MAX_MOUSE_BUTTONS
+        && (mousebuttons[button] || mousebutton_latch[button]);
+}
+
+boolean G_JoyHeld(int button)
+{
+    return button >= 0 && button < MAX_JOY_BUTTONS && joybuttons[button];
+}
 
 // [JN] Determinates speed of camera Z-axis movement in spectator mode.
 static int crl_camzspeed;
@@ -399,13 +401,7 @@ boolean usearti = true;
 
 boolean speedkeydown (void)
 {
-    return (key_speed < NUMKEYS && gamekeydown[key_speed]) ||
-           (key_speed2 < NUMKEYS && gamekeydown[key_speed2]) ||
-           (mousebspeed < MAX_MOUSE_BUTTONS && mousebuttons[mousebspeed]) ||
-           (mousebspeed < MAX_MOUSE_BUTTONS && mousebutton_latch[mousebspeed]) ||
-           (mousebspeed2 < MAX_MOUSE_BUTTONS && mousebuttons[mousebspeed2]) ||
-           (mousebspeed2 < MAX_MOUSE_BUTTONS && mousebutton_latch[mousebspeed2]) ||
-           (joybspeed < MAX_JOY_BUTTONS && joybuttons[joybspeed]);
+    return I_Input_Active(INPUT_SPEED);
 }
 
 // [crispy] for carrying rounding error
@@ -546,9 +542,7 @@ void G_BuildTiccmd(ticcmd_t *cmd, int maketic)
  	if (crl_spectating && !sendsave && !sendpause)
  		cmd = &spect;
 
-    strafe = gamekeydown[key_strafe] || gamekeydown[key_strafe2]
-        || mouse_buttons(mousebstrafe, mousebstrafe2)
-        || joybuttons[joybstrafe];
+    strafe = I_Input_Active(INPUT_STRAFE);
 
     // [crispy] when "always run" is active,
     // pressing the "run" key will result in walking
@@ -564,7 +558,7 @@ void G_BuildTiccmd(ticcmd_t *cmd, int maketic)
 // use two stage accelerative turning on the keyboard and joystick
 //
     if (joyxmove < 0 || joyxmove > 0
-        || gamekeydown[key_right] || gamekeydown[key_left] || gamekeydown[key_right2] || gamekeydown[key_left2])
+        || I_Input_Active(INPUT_RIGHT) || I_Input_Active(INPUT_LEFT))
         turnheld += ticdup;
     else
         turnheld = 0;
@@ -574,24 +568,24 @@ void G_BuildTiccmd(ticcmd_t *cmd, int maketic)
         tspeed = speed;
 
     // [crispy] add quick 180° reverse
-    if (gamekeydown[key_180turn] || gamekeydown[key_180turn2])
+    if (I_Input_Active(INPUT_180TURN))
     {
         angle += ANG180 >> FRACBITS;
-        gamekeydown[key_180turn] = gamekeydown[key_180turn2] = false;
+        I_Input_Consume(INPUT_180TURN);
     }
 
     // [crispy] toggle "always run"
-    if (gamekeydown[key_autorun] || gamekeydown[key_autorun2])
+    if (I_Input_Active(INPUT_AUTORUN))
     {
         always_run ^= 1;
         CT_SetMessage(&players[consoleplayer], always_run ?
                       ID_AUTORUN_ON : ID_AUTORUN_OFF, false, NULL);
         S_StartSound(NULL, sfx_switch);
-        gamekeydown[key_autorun] = gamekeydown[key_autorun2] = false;
+        I_Input_Consume(INPUT_AUTORUN);
     }
 
     // [JN] Toggle mouse look.
-    if (gamekeydown[key_mouse_look] || gamekeydown[key_mouse_look2])
+    if (I_Input_Active(INPUT_MOUSE_LOOK))
     {
         mouse_look ^= 1;
         if (!mouse_look)
@@ -603,20 +597,20 @@ void G_BuildTiccmd(ticcmd_t *cmd, int maketic)
         CT_SetMessage(&players[consoleplayer], mouse_look ?
                      ID_MLOOK_ON : ID_MLOOK_OFF, false, NULL);
         S_StartSound(NULL, sfx_switch);
-        gamekeydown[key_mouse_look] = gamekeydown[key_mouse_look2] = false;
+        I_Input_Consume(INPUT_MOUSE_LOOK);
     }
 
     // [JN] Toggle vertical mouse movement.
-    if (gamekeydown[key_novert] || gamekeydown[key_novert2])
+    if (I_Input_Active(INPUT_NOVERT))
     {
         mouse_novert ^= 1;
         CT_SetMessage(&players[consoleplayer], mouse_novert ?
                       ID_NOVERT_ON : ID_NOVERT_OFF, false, NULL);
         S_StartSound(NULL, sfx_switch);
-        gamekeydown[key_novert] = gamekeydown[key_novert2] = false;
+        I_Input_Consume(INPUT_NOVERT);
     }
 
-    if (gamekeydown[key_lookdown] || gamekeydown[key_lookdown2] || gamekeydown[key_lookup] || gamekeydown[key_lookup2])
+    if (I_Input_Active(INPUT_LOOKDOWN) || I_Input_Active(INPUT_LOOKUP))
     {
         lookheld += ticdup;
     }
@@ -640,9 +634,9 @@ void G_BuildTiccmd(ticcmd_t *cmd, int maketic)
     {
         if (!cmd->angleturn)
         {
-            if (gamekeydown[key_right] || gamekeydown[key_right2])
+            if (I_Input_Active(INPUT_RIGHT))
                 side += sidemove[speed];
-            if (gamekeydown[key_left] || gamekeydown[key_left2])
+            if (I_Input_Active(INPUT_LEFT))
                 side -= sidemove[speed];
             if (use_analog && joyxmove)
             {
@@ -662,9 +656,9 @@ void G_BuildTiccmd(ticcmd_t *cmd, int maketic)
     }
     else
     {
-        if (gamekeydown[key_right] || gamekeydown[key_right2])
+        if (I_Input_Active(INPUT_RIGHT))
             angle -= angleturn[tspeed];
-        if (gamekeydown[key_left] || gamekeydown[key_left2])
+        if (I_Input_Active(INPUT_LEFT))
             angle += angleturn[tspeed];
         if (use_analog && joyxmove)
         {
@@ -683,9 +677,9 @@ void G_BuildTiccmd(ticcmd_t *cmd, int maketic)
         }
     }
 
-    if (gamekeydown[key_up] || gamekeydown[key_up2])
+    if (I_Input_Active(INPUT_UP))
         forward += forwardmove[speed];
-    if (gamekeydown[key_down] || gamekeydown[key_down2])
+    if (I_Input_Active(INPUT_DOWN))
         forward -= forwardmove[speed];
     if (use_analog && joyymove)
     {
@@ -701,13 +695,9 @@ void G_BuildTiccmd(ticcmd_t *cmd, int maketic)
         if (joyymove > 0)
             forward -= forwardmove[speed];
     }
-    if (gamekeydown[key_straferight] || gamekeydown[key_straferight2]
-     || mouse_buttons(mousebstraferight, mousebstraferight2)
-     || joybuttons[joybstraferight])
+    if (I_Input_Active(INPUT_STRAFERIGHT))
         side += sidemove[speed];
-    if (gamekeydown[key_strafeleft] || gamekeydown[key_strafeleft2]
-     || mouse_buttons(mousebstrafeleft, mousebstrafeleft2)
-     || joybuttons[joybstrafeleft])
+    if (I_Input_Active(INPUT_STRAFELEFT))
         side -= sidemove[speed];
 
     if (use_analog && joystrafemove)
@@ -725,11 +715,11 @@ void G_BuildTiccmd(ticcmd_t *cmd, int maketic)
             side += sidemove[speed];
     }
     // Look up/down/center keys
-    if (gamekeydown[key_lookup] || gamekeydown[key_lookup2])
+    if (I_Input_Active(INPUT_LOOKUP))
     {
         look = lspeed;
     }
-    if (gamekeydown[key_lookdown] || gamekeydown[key_lookdown2])
+    if (I_Input_Active(INPUT_LOOKDOWN))
     {
         look = -lspeed;
     }
@@ -755,7 +745,7 @@ void G_BuildTiccmd(ticcmd_t *cmd, int maketic)
     }
 
     // haleyjd: removed externdriver crap
-    if (gamekeydown[key_lookcenter] || gamekeydown[key_lookcenter2])
+    if (I_Input_Active(INPUT_LOOKCENTER))
     {
         look = TOCENTER;
     }
@@ -763,18 +753,15 @@ void G_BuildTiccmd(ticcmd_t *cmd, int maketic)
     // haleyjd: removed externdriver crap
     
     // Fly up/down/drop keys
-    if (gamekeydown[key_flyup] || gamekeydown[key_flyup2]
-    || joybuttons[joybflyup])
+    if (I_Input_Active(INPUT_FLYUP))
     {
         fly_height = 5;          // note that the actual fly_height will be twice this
     }
-    if (gamekeydown[key_flydown] || gamekeydown[key_flydown2]
-    || joybuttons[joybflydown])
+    if (I_Input_Active(INPUT_FLYDOWN))
     {
         fly_height = -5;
     }
-    if (gamekeydown[key_flycenter] || gamekeydown[key_flycenter2]
-    || joybuttons[joybflycenter])
+    if (I_Input_Active(INPUT_FLYCENTER))
     {
         fly_height = TOCENTER;
         // haleyjd: removed externdriver crap
@@ -782,17 +769,13 @@ void G_BuildTiccmd(ticcmd_t *cmd, int maketic)
     }
 
     // Use artifact key
-    if (gamekeydown[key_useartifact] || gamekeydown[key_useartifact2]
-    || mouse_buttons(mousebuseartifact, mousebuseartifact2)
-    || joybuttons[joybuseartifact])
+    if (I_Input_Active(INPUT_USEARTIFACT))
     {
-        if ((gamekeydown[key_speed] || gamekeydown[key_speed2]) && !ctrl_noartiskip)
+        if (speedkeydown() && !ctrl_noartiskip)
         {
             if (players[consoleplayer].inventory[inv_ptr].type != arti_none)
             {
-                gamekeydown[key_useartifact] = gamekeydown[key_useartifact2] = false;
-                mousebuttons[mousebuseartifact] = mousebuttons[mousebuseartifact2] = false;
-                joybuttons[joybuseartifact] = false;
+                I_Input_Consume(INPUT_USEARTIFACT);
                 cmd->arti = 0xff;       // skip artifact code
             }
         }
@@ -813,76 +796,56 @@ void G_BuildTiccmd(ticcmd_t *cmd, int maketic)
             }
         }
     }
-    if ((gamekeydown[key_arti_tome] || gamekeydown[key_arti_tome2]
-    || mouse_buttons(mouseb_arti_tome, mouseb_arti_tome2)) && !cmd->arti
+    if (I_Input_Active(INPUT_ARTI_TOME) && !cmd->arti
         && !players[consoleplayer].powers[pw_weaponlevel2])
     {
-        gamekeydown[key_arti_tome] = gamekeydown[key_arti_tome2] = false;
-        mousebuttons[mouseb_arti_tome] = mousebuttons[mouseb_arti_tome2] = false;
+        I_Input_Consume(INPUT_ARTI_TOME);
         cmd->arti = arti_tomeofpower;
     }
-    else if ((gamekeydown[key_arti_quartz] || gamekeydown[key_arti_quartz2]
-    || mouse_buttons(mouseb_arti_quartz, mouseb_arti_quartz2)) && !cmd->arti
+    else if (I_Input_Active(INPUT_ARTI_QUARTZ) && !cmd->arti
         && (players[consoleplayer].mo->health < MAXHEALTH))
     {
-        gamekeydown[key_arti_quartz] = gamekeydown[key_arti_quartz2] = false;
-        mousebuttons[mouseb_arti_quartz] = mousebuttons[mouseb_arti_quartz2] = false;
+        I_Input_Consume(INPUT_ARTI_QUARTZ);
         cmd->arti = arti_health;
     }
-    else if ((gamekeydown[key_arti_urn] || gamekeydown[key_arti_urn2]
-    || mouse_buttons(mouseb_arti_urn, mouseb_arti_urn2)) && !cmd->arti)
+    else if (I_Input_Active(INPUT_ARTI_URN) && !cmd->arti)
     {
-        gamekeydown[key_arti_urn] = gamekeydown[key_arti_urn2] = false;
-        mousebuttons[mouseb_arti_urn] = mousebuttons[mouseb_arti_urn2] = false;
+        I_Input_Consume(INPUT_ARTI_URN);
         cmd->arti = arti_superhealth;
     }
-    else if ((gamekeydown[key_arti_bomb] || gamekeydown[key_arti_bomb2]
-    || mouse_buttons(mouseb_arti_bomb, mouseb_arti_bomb2)) && !cmd->arti)
+    else if (I_Input_Active(INPUT_ARTI_BOMB) && !cmd->arti)
     {
-        gamekeydown[key_arti_bomb] = gamekeydown[key_arti_bomb2] = false;
-        mousebuttons[mouseb_arti_bomb] = mousebuttons[mouseb_arti_bomb2] = false;
+        I_Input_Consume(INPUT_ARTI_BOMB);
         cmd->arti = arti_firebomb;
     }
-    else if ((gamekeydown[key_arti_ring] || gamekeydown[key_arti_ring2]
-    || mouse_buttons(mouseb_arti_ring, mouseb_arti_ring2)) && !cmd->arti)
+    else if (I_Input_Active(INPUT_ARTI_RING) && !cmd->arti)
     {
-        gamekeydown[key_arti_ring] = gamekeydown[key_arti_ring2] = false;
-        mousebuttons[mouseb_arti_ring] = mousebuttons[mouseb_arti_ring2] = false;
+        I_Input_Consume(INPUT_ARTI_RING);
         cmd->arti = arti_invulnerability;
     }
-    else if ((gamekeydown[key_arti_chaosdevice] || gamekeydown[key_arti_chaosdevice2]
-    || mouse_buttons(mouseb_arti_chaosdevice, mouseb_arti_chaosdevice2)) && !cmd->arti)
+    else if (I_Input_Active(INPUT_ARTI_CHAOSDEVICE) && !cmd->arti)
     {
-        gamekeydown[key_arti_chaosdevice] = gamekeydown[key_arti_chaosdevice2] = false;
-        mousebuttons[mouseb_arti_chaosdevice] = mousebuttons[mouseb_arti_chaosdevice2] = false;
+        I_Input_Consume(INPUT_ARTI_CHAOSDEVICE);
         cmd->arti = arti_teleport;
     }
-    else if ((gamekeydown[key_arti_shadowsphere] || gamekeydown[key_arti_shadowsphere2]
-    || mouse_buttons(mouseb_arti_shadowsphere, mouseb_arti_shadowsphere2)) && !cmd->arti)
+    else if (I_Input_Active(INPUT_ARTI_SHADOWSPHERE) && !cmd->arti)
     {
-        gamekeydown[key_arti_shadowsphere] = gamekeydown[key_arti_shadowsphere2] = false;
-        mousebuttons[mouseb_arti_shadowsphere] = mousebuttons[mouseb_arti_shadowsphere2] = false;
+        I_Input_Consume(INPUT_ARTI_SHADOWSPHERE);
         cmd->arti = arti_invisibility;
     }
-    else if ((gamekeydown[key_arti_wings] || gamekeydown[key_arti_wings2]
-    || mouse_buttons(mouseb_arti_wings, mouseb_arti_wings2)) && !cmd->arti)
+    else if (I_Input_Active(INPUT_ARTI_WINGS) && !cmd->arti)
     {
-        gamekeydown[key_arti_wings] = gamekeydown[key_arti_wings2] = false;
-        mousebuttons[mouseb_arti_wings] = mousebuttons[mouseb_arti_wings2] = false;
+        I_Input_Consume(INPUT_ARTI_WINGS);
         cmd->arti = arti_fly;
     }
-    else if ((gamekeydown[key_arti_torch] || gamekeydown[key_arti_torch2]
-    || mouse_buttons(mouseb_arti_torch, mouseb_arti_torch2)) && !cmd->arti)
+    else if (I_Input_Active(INPUT_ARTI_TORCH) && !cmd->arti)
     {
-        gamekeydown[key_arti_torch] = gamekeydown[key_arti_torch2] = false;
-        mousebuttons[mouseb_arti_torch] = mousebuttons[mouseb_arti_torch2] = false;
+        I_Input_Consume(INPUT_ARTI_TORCH);
         cmd->arti = arti_torch;
     }
-    else if ((gamekeydown[key_arti_morph] || gamekeydown[key_arti_morph2]
-    || mouse_buttons(mouseb_arti_morph, mouseb_arti_morph2)) && !cmd->arti)
+    else if (I_Input_Active(INPUT_ARTI_MORPH) && !cmd->arti)
     {
-        gamekeydown[key_arti_morph] = gamekeydown[key_arti_morph2] = false;
-        mousebuttons[mouseb_arti_morph] = mousebuttons[mouseb_arti_morph2] = false;
+        I_Input_Consume(INPUT_ARTI_MORPH);
         cmd->arti = arti_egg;
     }
 
@@ -891,12 +854,10 @@ void G_BuildTiccmd(ticcmd_t *cmd, int maketic)
 //
     cmd->chatchar = CT_dequeueChatChar();
 
-    if (gamekeydown[key_fire] || gamekeydown[key_fire2]
-        || mouse_buttons(mousebfire, mousebfire2)
-        || joybuttons[joybfire])
+    if (I_Input_Active(INPUT_FIRE))
         cmd->buttons |= BT_ATTACK;
 
-    if (gamekeydown[key_use] || gamekeydown[key_use2] || joybuttons[joybuse] || mouse_buttons(mousebuse, mousebuse2))
+    if (I_Input_Active(INPUT_USE))
     {
         cmd->buttons |= BT_USE;
         dclicks = 0;            // clear double clicks if hit use button
@@ -918,10 +879,7 @@ void G_BuildTiccmd(ticcmd_t *cmd, int maketic)
     {
         for (i=0; (size_t)i<arrlen(weapon_keys); ++i)
         {
-            const int key  = *weapon_keys[i].primary;
-            const int key2 = *weapon_keys[i].secondary;
-
-            if (gamekeydown[key] || gamekeydown[key2])
+            if (I_Input_Active(weapon_keys[i]))
             {
                 cmd->buttons |= BT_CHANGE; 
                 cmd->buttons |= i<<BT_WEAPONSHIFT; 
@@ -933,22 +891,9 @@ void G_BuildTiccmd(ticcmd_t *cmd, int maketic)
     next_weapon = 0;
 
     // [JN] Show last message.
-    if (gamekeydown[key_message_refresh_hr] || gamekeydown[key_message_refresh_hr2])
+    if (I_Input_Active(INPUT_MESSAGE_REFRESH))
     {
         players[consoleplayer].messageTics = MESSAGETICS;
-    }
-
-//
-// mouse
-//
-    if (mouse_buttons(mousebforward, mousebforward2))
-    {
-        forward += forwardmove[speed];
-    }
-
-    if (mouse_buttons(mousebbackward, mousebbackward2))
-    {
-	forward -= forwardmove[speed];
     }
 
     // Double click to use can be disabled 
@@ -958,11 +903,7 @@ void G_BuildTiccmd(ticcmd_t *cmd, int maketic)
 	//
 	// forward double click (combined)
 	//
-    // [PN] Collapse both bindings into one state. With a single dclickstate
-    // for two buttons, an unbound second button never matches it, so the
-    // state machine kept toggling and holding forward fired use.
-    const boolean bforward = mousebuttons[mousebforward]
-                          || mousebuttons[mousebforward2];
+    const boolean bforward = I_Input_ActionMouseActive(INPUT_UP);
 
     if (bforward != dclickstate && dclicktime > 1)
     {
@@ -993,7 +934,7 @@ void G_BuildTiccmd(ticcmd_t *cmd, int maketic)
 	// strafe double click
 	//
 
-	bstrafe = mouse_buttons(mousebstrafe, mousebstrafe2) || joybuttons[joybstrafe];
+	bstrafe = I_Input_ActionMouseActive(INPUT_STRAFE);
 	if (bstrafe != dclickstate2 && dclicktime2 > 1)
 	{
 	    dclickstate2 = bstrafe;
@@ -1286,45 +1227,10 @@ static void G_DoLoadLevel(void)
 static void SetJoyButtons(unsigned int buttons_mask)
 {
     int i;
-    player_t *plr = &players[consoleplayer];
 
     for (i=0; i<MAX_JOY_BUTTONS; ++i)
     {
-        int button_on = (buttons_mask & (1 << i)) != 0;
-
-        // Detect button press:
-
-        if (!joybuttons[i] && button_on)
-        {
-            // Weapon cycling:
-
-            if (i == joybprevweapon)
-            {
-                next_weapon = -1;
-            }
-            else if (i == joybnextweapon)
-            {
-                next_weapon = 1;
-            }
-            else if (i == joybinvleft)
-            {
-                InventoryMoveLeft();
-            }
-            else if (i == joybinvright)
-            {
-                InventoryMoveRight();
-            }
-            else if (i == joybuseartifact)
-            {
-                if (!inventory)
-                {
-                    plr->readyArtifact = plr->inventory[inv_ptr].type;
-                }
-                usearti = true;
-            }
-        }
-
-        joybuttons[i] = button_on;
+        joybuttons[i] = (buttons_mask & (1 << i)) != 0;
     }
 }
 
@@ -1403,9 +1309,6 @@ static boolean InventoryMoveRight(void)
 static void SetMouseButtons(unsigned int buttons_mask)
 {
     int i;
-    player_t *plr;
-
-    plr = &players[consoleplayer];
 
     for (i=0; i<MAX_MOUSE_BUTTONS; ++i)
     {
@@ -1429,36 +1332,9 @@ static void SetMouseButtons(unsigned int buttons_mask)
                     CRL_ImpulseCameraVert(false, crl_camzspeed ? 64 : 32); 
                 }
                 else
-                if (i == 3)  // Hardcoded Mouse wheel down
+                if (i == 3)  // Hardcoded mouse wheel up
                 {
                     CRL_ImpulseCameraVert(true, crl_camzspeed ? 64 : 32);
-                }
-            }
-            else
-            {
-                if (i == mousebprevweapon || i == mousebprevweapon2)
-                {
-                    next_weapon = -1;
-                }
-                else if (i == mousebnextweapon || i == mousebnextweapon2)
-                {
-                    next_weapon = 1;
-                }
-                else if (i == mousebinvleft || i == mousebinvleft2)
-                {
-                    InventoryMoveLeft();
-                }
-                else if (i == mousebinvright || i == mousebinvright2)
-                {
-                    InventoryMoveRight();
-                }
-                else if (i == mousebuseartifact || i == mousebuseartifact2)
-                {
-                    if (!inventory)
-                    {
-                        plr->readyArtifact = plr->inventory[inv_ptr].type;
-                    }
-                    usearti = true;
                 }
             }
         }
@@ -1487,9 +1363,7 @@ boolean G_Responder(event_t * ev)
     if (gameaction == ga_nothing && 
         (demoplayback || gamestate == GS_INTERMISSION))
     {
-        if (ev->type == ev_keydown
-        && (ev->data1 == key_pause || ev->data1 == key_pause2)
-        && !askforquit)
+        if (I_Input_Activated(INPUT_PAUSE) && !askforquit)
         {
             if (paused ^= 2)
                 S_PauseSound();
@@ -1500,14 +1374,14 @@ boolean G_Responder(event_t * ev)
     }
 
     // [crispy] demo fast-forward
-    if (ev->type == ev_keydown && (ev->data1 == key_demospeed || ev->data1 == key_demospeed2)
+    if (I_Input_Activated(INPUT_DEMOSPEED)
     && (demoplayback || gamestate == GS_DEMOSCREEN))
     {
         singletics = !singletics;
         return (true);
     }
 
-    if (ev->type == ev_keyup && (ev->data1 == key_useartifact || ev->data1 == key_useartifact2))
+    if (I_Input_Deactivated(INPUT_USEARTIFACT))
     {                           // flag to denote that it's okay to use an artifact
         if (!inventory)
         {
@@ -1517,8 +1391,7 @@ boolean G_Responder(event_t * ev)
     }
 
     // Check for spy mode player cycle
-    if (gamestate == GS_LEVEL && ev->type == ev_keydown
-        && (ev->data1 == key_spy || ev->data1 == key_spy2) && !deathmatch)
+    if (gamestate == GS_LEVEL && I_Input_Activated(INPUT_SPY) && !deathmatch)
     {                           // Cycle the display player
         do
         {
@@ -1556,8 +1429,7 @@ boolean G_Responder(event_t * ev)
         return (false); 
     } 
 
-    if (ev->type == ev_keydown
-     && (ev->data1 == key_rewind || ev->data1 == key_rewind2))
+    if (I_Input_Activated(INPUT_REWIND))
     {
         G_Rewind();
         return true;
@@ -1598,227 +1470,257 @@ boolean G_Responder(event_t * ev)
         testcontrols_mousespeed = abs(ev->data2);
     }
 
-    if (ev->type == ev_keydown && (ev->data1 == key_prevweapon || ev->data1 == key_prevweapon2))
+    // Raw device state.
+    if (ev->type == ev_keydown)
+    {
+        if (ev->data1 < NUMKEYS
+         && !I_Input_Activated(INPUT_PAUSE)
+         && !I_Input_Activated(INPUT_INVLEFT)
+         && !I_Input_Activated(INPUT_INVRIGHT))
+        {
+            gamekeydown[ev->data1] = true;
+        }
+    }
+    else if (ev->type == ev_keyup)
+    {
+        if (ev->data1 < NUMKEYS)
+        {
+            gamekeydown[ev->data1] = false;
+        }
+    }
+    else if (ev->type == ev_mouse)
+    {
+        // [JN] Do not treat mouse movement as a button press.
+        // Prevents the player from firing a weapon when holding LMB
+        // and moving the mouse after loading the game.
+        if (!ev->data2 && !ev->data3)
+            SetMouseButtons(ev->data1);
+        mousex += ev->data2;
+        mousey += ev->data3;
+    }
+    else if (ev->type == ev_joystick)
+    {
+        SetJoyButtons(ev->data1);
+        joyxmove = ev->data2;
+        joyymove = ev->data3;
+        joystrafemove = ev->data4;
+        joylook = ev->data5;
+    }
+
+    // Weapon cycling impulses.
+    if (I_Input_Activated(INPUT_PREVWEAPON))
     {
         next_weapon = -1;
     }
-    else if (ev->type == ev_keydown && (ev->data1 == key_nextweapon || ev->data1 == key_nextweapon2))
+    else if (I_Input_Activated(INPUT_NEXTWEAPON))
     {
         next_weapon = 1;
+    }
+
+    // Inventory impulses.
+    if (I_Input_Activated(INPUT_INVLEFT))
+    {
+        if (InventoryMoveLeft())
+        {
+            return (true);
+        }
+    }
+    else if (I_Input_Activated(INPUT_INVRIGHT))
+    {
+        if (InventoryMoveRight())
+        {
+            return (true);
+        }
+    }
+
+    // [PN] Mouse and joystick presses re-arm the artifact, matching the old
+    // SetMouseButtons/SetJoyButtons behavior. Keyboard releases re-arm it
+    // via I_Input_Deactivated above; key repeats must not re-arm it.
+    if (ev->type != ev_keydown && I_Input_Activated(INPUT_USEARTIFACT))
+    {
+        if (!inventory)
+        {
+            plr->readyArtifact = plr->inventory[inv_ptr].type;
+        }
+        usearti = true;
+    }
+
+    if (I_Input_Activated(INPUT_PAUSE) && !MenuActive && !askforquit)
+    {
+        sendpause = true;
+        return (true);
+    }
+
+    // [JN] Flip level horizontally.
+    if (I_Input_Activated(INPUT_FLIP_LEVELS))
+    {
+        gp_flip_levels ^= 1;
+        // Redraw game screen
+        R_ExecuteSetViewSize();
+        // Audible feedback
+        S_StartSound(NULL, sfx_switch);
+    }
+    // [JN] CRL - Toggle extended HUD.
+    if (I_Input_Activated(INPUT_WIDGET_ENABLE))
+    {
+        widget_enable ^= 1;
+        CT_SetMessage(&players[consoleplayer], widget_enable ?
+                      ID_EXTHUD_ON : ID_EXTHUD_OFF, false, NULL);
+        // Redraw status bar to possibly clean up
+        // remainings of demo progress bar.
+        SB_state = -1;
+    }
+    // [PN] CRL - Adjust game speed.
+    if (I_Input_Activated(INPUT_SPEED_UP))
+    {
+        G_CRL_ChangeGameSpeed(1, true);
+    }
+    if (I_Input_Activated(INPUT_SPEED_DOWN))
+    {
+        G_CRL_ChangeGameSpeed(-1, true);
+    }
+    if (I_Input_Activated(INPUT_SPEED_RESET))
+    {
+        G_CRL_ChangeGameSpeed(0, true);
+    }
+    // [JN] CRL - Toggle spectator mode.
+    if (I_Input_Activated(INPUT_SPECTATOR))
+    {
+        crl_spectating ^= 1;
+        CT_SetMessage(&players[consoleplayer], crl_spectating ?
+                     ID_SPECTATOR_ON : ID_SPECTATOR_OFF, false, NULL);
+        I_SetPalette(crl_spectating ? 0 : sb_palette);
+    }
+    // [JN] CRL - Toggle freeze mode.
+    if (I_Input_Activated(INPUT_FREEZE))
+    {
+        // Allow freeze only in single player game, otherwise desyncs may occur.
+        if (demorecording)
+        {
+            CT_SetMessage(&players[consoleplayer], ID_FREEZE_NA_R, false, NULL);
+            return true;
+        }
+        if (demoplayback)
+        {
+            CT_SetMessage(&players[consoleplayer], ID_FREEZE_NA_P, false, NULL);
+            return true;
+        }
+        if (netgame)
+        {
+            CT_SetMessage(&players[consoleplayer], ID_FREEZE_NA_N, false, NULL);
+            return true;
+        }
+        crl_freeze ^= 1;
+
+        CT_SetMessage(&players[consoleplayer], crl_freeze ?
+                     ID_FREEZE_ON : ID_FREEZE_OFF, false, NULL);
+    }
+    // [JN] CRL - Toggle notarget mode.
+    if (I_Input_Activated(INPUT_NOTARGET))
+    {
+        player_t *player = &players[consoleplayer];
+
+        // Allow notarget only in single player game, otherwise desyncs may occur.
+        if (demorecording)
+        {
+            CT_SetMessage(&players[consoleplayer], ID_NOTARGET_NA_R, false, NULL);
+            return true;
+        }
+        if (demoplayback)
+        {
+            CT_SetMessage(&players[consoleplayer], ID_NOTARGET_NA_P, false, NULL);
+            return true;
+        }
+        if (netgame)
+        {
+            CT_SetMessage(&players[consoleplayer], ID_NOTARGET_NA_N, false, NULL);
+            return true;
+        }
+
+        player->cheats ^= CF_NOTARGET;
+        P_ForgetPlayer(player);
+
+        CT_SetMessage(player, player->cheats & CF_NOTARGET ?
+                    ID_NOTARGET_ON : ID_NOTARGET_OFF, false, NULL);
+    }
+    // [JN] Woof - Toggle Buddha mode.
+    if (I_Input_Activated(INPUT_BUDDHA))
+    {
+        player_t *player = &players[consoleplayer];
+
+        // Allow notarget only in single player game, otherwise desyncs may occur.
+        if (demorecording)
+        {
+            CT_SetMessage(&players[consoleplayer], ID_BUDDHA_NA_R, false, NULL);
+            return true;
+        }
+        if (demoplayback)
+        {
+            CT_SetMessage(&players[consoleplayer], ID_BUDDHA_NA_P, false, NULL);
+            return true;
+        }
+        if (netgame)
+        {
+            CT_SetMessage(&players[consoleplayer], ID_BUDDHA_NA_N, false, NULL);
+            return true;
+        }
+        player->cheats ^= CF_BUDDHA;
+        CT_SetMessage(player, player->cheats & CF_BUDDHA ?
+                    ID_BUDDHA_ON : ID_BUDDHA_OFF, false, NULL);
+    }
+    // [JN] Toggle short tics mode.
+    if (I_Input_Activated(INPUT_SHORTTICS))
+    {
+        if (demorecording)
+        {
+            CT_SetMessage(&players[consoleplayer], ID_SHORTTICS_NA_R, false, NULL);
+            return true;
+        }
+        if (demoplayback)
+        {
+            CT_SetMessage(&players[consoleplayer], ID_SHORTTICS_NA_P, false, NULL);
+            return true;
+        }
+        if (netgame)
+        {
+            CT_SetMessage(&players[consoleplayer], ID_SHORTTICS_NA_N, false, NULL);
+            return true;
+        }
+
+        lowres_turn = shortticfix ^= 1;
+        CT_SetMessage(&players[consoleplayer], lowres_turn ?
+                      ID_SHORTTICS_ON : ID_SHORTTICS_OFF, false, NULL);
+        return true;
+    }
+    // [JN] Switch preferred soundtrack.
+    if (I_Input_Activated(INPUT_SWITCH_OST))
+    {
+        if (remaster_ost_r || remaster_ost_o)
+        {
+            M_ID_RemasterOST(1);
+            CT_SetMessage(&players[consoleplayer],
+                          snd_remaster_ost == 1 ? ID_OST_REMIX :
+                          snd_remaster_ost == 2 ? ID_OST_ORIGINAL : ID_OST_OFF,
+                          false, NULL);
+        }
+        else // (!remaster_ost_r && !remaster_ost_o)
+        {
+            CT_SetMessage(&players[consoleplayer], ID_OST_NA, false, NULL);
+        }
     }
 
     switch (ev->type)
     {
         case ev_keydown:
-            if (ev->data1 == key_invleft || ev->data1 == key_invleft2)
-            {
-                if (InventoryMoveLeft())
-                {
-                    return (true);
-                }
-                break;
-            }
-            if (ev->data1 == key_invright || ev->data1 == key_invright2)
-            {
-                if (InventoryMoveRight())
-                {
-                    return (true);
-                }
-                break;
-            }
-            if ((ev->data1 == key_pause || ev->data1 == key_pause2)
-            && !MenuActive && !askforquit)
-            {
-                sendpause = true;
-                return (true);
-            }
-            if (ev->data1 < NUMKEYS)
-            {
-                gamekeydown[ev->data1] = true;
-            }
-            // [JN] Flip level horizontally.
-            if (ev->data1 == key_flip_levels || ev->data1 == key_flip_levels2)
-            {
-                gp_flip_levels ^= 1;
-                // Redraw game screen
-                R_ExecuteSetViewSize();
-                // Audible feedback
-                S_StartSound(NULL, sfx_switch);
-            }
-            // [JN] CRL - Toggle extended HUD.
-            if (ev->data1 == key_widget_enable || ev->data1 == key_widget_enable2)
-            {
-                widget_enable ^= 1;
-                CT_SetMessage(&players[consoleplayer], widget_enable ?
-                              ID_EXTHUD_ON : ID_EXTHUD_OFF, false, NULL);
-                // Redraw status bar to possibly clean up 
-                // remainings of demo progress bar.
-                SB_state = -1;
-            }
-            // [PN] CRL - Adjust game speed.
-            if (ev->data1 == key_speed_up || ev->data1 == key_speed_up2)
-            {
-                G_CRL_ChangeGameSpeed(1, true);
-            }
-            if (ev->data1 == key_speed_down || ev->data1 == key_speed_down2)
-            {
-                G_CRL_ChangeGameSpeed(-1, true);
-            }
-            if (ev->data1 == key_speed_reset || ev->data1 == key_speed_reset2)
-            {
-                G_CRL_ChangeGameSpeed(0, true);
-            }
-            // [JN] CRL - Toggle spectator mode.
-            if (ev->data1 == key_spectator || ev->data1 == key_spectator2)
-            {
-                crl_spectating ^= 1;
-                CT_SetMessage(&players[consoleplayer], crl_spectating ?
-                             ID_SPECTATOR_ON : ID_SPECTATOR_OFF, false, NULL);
-                I_SetPalette(crl_spectating ? 0 : sb_palette);
-            }
-            // [JN] CRL - Toggle freeze mode.
-            if (ev->data1 == key_freeze || ev->data1 == key_freeze2)
-            {
-                // Allow freeze only in single player game, otherwise desyncs may occur.
-                if (demorecording)
-                {
-                    CT_SetMessage(&players[consoleplayer], ID_FREEZE_NA_R , false, NULL);
-                    return true;
-                }            
-                if (demoplayback)
-                {
-                    CT_SetMessage(&players[consoleplayer], ID_FREEZE_NA_P , false, NULL);
-                    return true;
-                }   
-                if (netgame)
-                {
-                    CT_SetMessage(&players[consoleplayer], ID_FREEZE_NA_N , false, NULL);
-                    return true;
-                }   
-                crl_freeze ^= 1;
-
-                CT_SetMessage(&players[consoleplayer], crl_freeze ?
-                             ID_FREEZE_ON : ID_FREEZE_OFF, false, NULL);
-            }
-            // [JN] CRL - Toggle notarget mode.
-            if (ev->data1 == key_notarget || ev->data1 == key_notarget2)
-            {
-                player_t *player = &players[consoleplayer];
-
-                // Allow notarget only in single player game, otherwise desyncs may occur.
-                if (demorecording)
-                {
-                    CT_SetMessage(&players[consoleplayer], ID_NOTARGET_NA_R, false, NULL);
-                    return true;
-                }
-                if (demoplayback)
-                {
-                    CT_SetMessage(&players[consoleplayer], ID_NOTARGET_NA_P, false, NULL);
-                    return true;
-                }
-                if (netgame)
-                {
-                    CT_SetMessage(&players[consoleplayer], ID_NOTARGET_NA_N, false, NULL);
-                    return true;
-                }   
-
-                player->cheats ^= CF_NOTARGET;
-                P_ForgetPlayer(player);
-
-                CT_SetMessage(player, player->cheats & CF_NOTARGET ?
-                            ID_NOTARGET_ON : ID_NOTARGET_OFF, false, NULL);
-            }
-            // [JN] Woof - Toggle Buddha mode.
-            if (ev->data1 == key_buddha || ev->data1 == key_buddha2)
-            {
-                player_t *player = &players[consoleplayer];
-
-                // Allow notarget only in single player game, otherwise desyncs may occur.
-                if (demorecording)
-                {
-                    CT_SetMessage(&players[consoleplayer], ID_BUDDHA_NA_R, false, NULL);
-                    return true;
-                }
-                if (demoplayback)
-                {
-                    CT_SetMessage(&players[consoleplayer], ID_BUDDHA_NA_P, false, NULL);
-                    return true;
-                }
-                if (netgame)
-                {
-                    CT_SetMessage(&players[consoleplayer], ID_BUDDHA_NA_N, false, NULL);
-                    return true;
-                }
-                player->cheats ^= CF_BUDDHA;
-                CT_SetMessage(player, player->cheats & CF_BUDDHA ?
-                            ID_BUDDHA_ON : ID_BUDDHA_OFF, false, NULL);
-            }
-            // [JN] Toggle short tics mode.
-            if (ev->data1 == key_shorttics || ev->data1 == key_shorttics2)
-            {
-                if (demorecording)
-                {
-                    CT_SetMessage(&players[consoleplayer], ID_SHORTTICS_NA_R, false, NULL);
-                    return true;
-                }
-                if (demoplayback)
-                {
-                    CT_SetMessage(&players[consoleplayer], ID_SHORTTICS_NA_P, false, NULL);
-                    return true;
-                }
-                if (netgame)
-                {
-                    CT_SetMessage(&players[consoleplayer], ID_SHORTTICS_NA_N, false, NULL);
-                    return true;
-                }
-
-                lowres_turn = shortticfix ^= 1;
-                CT_SetMessage(&players[consoleplayer], lowres_turn ?
-                              ID_SHORTTICS_ON : ID_SHORTTICS_OFF, false, NULL);
-                return true;
-            }
-            // [JN] Switch preferred soundtrack.
-            if (ev->data1 == key_switch_ost || ev->data1 == key_switch_ost2)
-            {
-                if (remaster_ost_r || remaster_ost_o)
-                {
-                    M_ID_RemasterOST(1);
-                    CT_SetMessage(&players[consoleplayer],
-                                  snd_remaster_ost == 1 ? ID_OST_REMIX :
-                                  snd_remaster_ost == 2 ? ID_OST_ORIGINAL : ID_OST_OFF,
-                                  false, NULL);
-                }
-                else // (!remaster_ost_r && !remaster_ost_o)
-                {
-                    CT_SetMessage(&players[consoleplayer], ID_OST_NA, false, NULL);
-                }
-            }   
-
             return (true);      // eat key down events
 
         case ev_keyup:
-            if (ev->data1 < NUMKEYS)
-            {
-                gamekeydown[ev->data1] = false;
-            }
             return (false);     // always let key up events filter down
 
         case ev_mouse:
-            // [JN] Do not treat mouse movement as a button press.
-            // Prevents the player from firing a weapon when holding LMB
-            // and moving the mouse after loading the game.
-            if (!ev->data2 && !ev->data3)
-            SetMouseButtons(ev->data1);
-            mousex += ev->data2;
-            mousey += ev->data3;
             return (true);      // eat events
 
         case ev_joystick:
-            SetJoyButtons(ev->data1);
-            joyxmove = ev->data2;
-            joyymove = ev->data3;
-            joystrafemove = ev->data4;
-            joylook = ev->data5;
             return (true);      // eat events
 
         default:
@@ -1842,8 +1744,7 @@ void G_FastResponder (void)
 // [crispy]
 void G_PrepTiccmd (void)
 {
-    const boolean strafe = gamekeydown[key_strafe] || gamekeydown[key_strafe2] ||
-        mouse_buttons(mousebstrafe, mousebstrafe2) || joybuttons[joybstrafe];
+    const boolean strafe = I_Input_Active(INPUT_STRAFE);
 
     // [JN] Deny camera rotation/looking while active menu in multiplayer.
     if (netgame && (MenuActive || askforquit))
@@ -3147,7 +3048,7 @@ static void G_WriteDemoTiccmd(ticcmd_t *const cmd)
 {
     byte *demo_start;
 
-    if (gamekeydown[key_demo_quit] || gamekeydown[key_demo_quit2]) // press to end demo recording
+    if (I_Input_Active(INPUT_DEMO_QUIT)) // press to end demo recording
         G_CheckDemoStatus();
 
     demo_start = demo_p;

@@ -190,39 +190,36 @@ boolean CT_Responder (event_t *ev)
     {
         return false;
     }
-    if (ev->data1 == KEY_LALT || ev->data2 == KEY_RALT)
+    if ((ev->type == ev_keydown || ev->type == ev_keyup)
+     && (ev->data1 == KEY_LALT || ev->data2 == KEY_RALT))
     {
         altdown = (ev->type == ev_keydown);
         return false;
     }
-    if (ev->data1 == KEY_RSHIFT)
-    {
-        return false;
-    }
-    if (ev->type != ev_keydown)
+    if (ev->type == ev_keydown && ev->data1 == KEY_RSHIFT)
     {
         return false;
     }
     if (!chatmodeon)
     {
         int sendto = 0;
-        if (ev->data1 == key_multi_msg || ev->data1 == key_multi_msg2)
+        if (I_Input_Activated(INPUT_MULTI_MSG))
         {
             sendto = CT_PLR_ALL;
         }
-        else if (ev->data1 == key_multi_msgplayer[0] || ev->data1 == key_multi_msgplayer2[0])
+        else if (I_Input_Activated(INPUT_MULTI_MSGPLAYER1))
         {
             sendto = CT_PLR_GREEN;
         }
-        else if (ev->data1 == key_multi_msgplayer[1] || ev->data1 == key_multi_msgplayer2[1])
+        else if (I_Input_Activated(INPUT_MULTI_MSGPLAYER2))
         {
             sendto = CT_PLR_YELLOW;
         }
-        else if (ev->data1 == key_multi_msgplayer[2] || ev->data1 == key_multi_msgplayer2[2])
+        else if (I_Input_Activated(INPUT_MULTI_MSGPLAYER3))
         {
             sendto = CT_PLR_RED;
         }
-        else if (ev->data1 == key_multi_msgplayer[3] || ev->data1 == key_multi_msgplayer2[3])
+        else if (I_Input_Activated(INPUT_MULTI_MSGPLAYER4))
         {
             sendto = CT_PLR_BLUE;
         }
@@ -236,51 +233,52 @@ boolean CT_Responder (event_t *ev)
         I_StartTextInput(25, 10, SCREENWIDTH, 18);
         return true;
     }
-    else
+    if (ev->type != ev_keydown)
     {
-        if (altdown)
+        return false;
+    }
+    if (altdown)
+    {
+        if (ev->data1 >= '0' && ev->data1 <= '9')
         {
-            if (ev->data1 >= '0' && ev->data1 <= '9')
+            if (ev->data1 == '0')
             {
-                if (ev->data1 == '0')
-                {
-                    // macro 0 comes after macro 9
-                    ev->data1 = '9' + 1;
-                }
-                const char *macro = chat_macros[ev->data1 - '1'];
-                CT_queueChatChar(KEY_ENTER);  //send old message
-                CT_queueChatChar(chat_dest[consoleplayer]);  // chose the dest.
-                while (*macro)
-                {
-                    CT_queueChatChar(toupper(*macro++));
-                }
-                CT_queueChatChar(KEY_ENTER);  // send it off...
-                CT_Stop();
-                return true;
+                // macro 0 comes after macro 9
+                ev->data1 = '9' + 1;
             }
-        }
-        if (ev->data1 == KEY_ENTER)
-        {
-            CT_queueChatChar(KEY_ENTER);
+            const char *macro = chat_macros[ev->data1 - '1'];
+            CT_queueChatChar(KEY_ENTER);  //send old message
+            CT_queueChatChar(chat_dest[consoleplayer]);  // chose the dest.
+            while (*macro)
+            {
+                CT_queueChatChar(toupper(*macro++));
+            }
+            CT_queueChatChar(KEY_ENTER);  // send it off...
             CT_Stop();
             return true;
         }
-        else if (ev->data1 == KEY_ESCAPE)
-        {
-            CT_queueChatChar(CT_ESCAPE);
-            CT_Stop();
-            return true;
-        }
-        else if (ev->data1 == KEY_BACKSPACE)
-        {
-            CT_queueChatChar(KEY_BACKSPACE);
-            return true;
-        }
-        else if (ValidChatChar(ev->data3))
-        {
-            CT_queueChatChar(toupper(ev->data3));
-            return true;
-        }
+    }
+    if (ev->data1 == KEY_ENTER)
+    {
+        CT_queueChatChar(KEY_ENTER);
+        CT_Stop();
+        return true;
+    }
+    else if (ev->data1 == KEY_ESCAPE)
+    {
+        CT_queueChatChar(CT_ESCAPE);
+        CT_Stop();
+        return true;
+    }
+    else if (ev->data1 == KEY_BACKSPACE)
+    {
+        CT_queueChatChar(KEY_BACKSPACE);
+        return true;
+    }
+    else if (ValidChatChar(ev->data3))
+    {
+        CT_queueChatChar(toupper(ev->data3));
+        return true;
     }
     return false;
 }
