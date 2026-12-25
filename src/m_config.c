@@ -33,11 +33,11 @@
 #include "config.h"
 
 #include "doomtype.h"
-#include "doomkeys.h"
 #include "d_iwad.h"
 #include "i_system.h"
 #include "m_argv.h"
 #include "m_config.h"
+#include "m_controls.h"
 #include "m_misc.h"
 
 #include "z_zone.h"
@@ -83,7 +83,7 @@ typedef enum
     DEFAULT_INT_HEX,
     DEFAULT_STRING,
     DEFAULT_FLOAT,
-    DEFAULT_KEY,
+    DEFAULT_INPUT,
     DEFAULT_COMMENT,   // [PN] synthetic entry: emits a comment line on save
 } default_type_t;
 
@@ -102,20 +102,12 @@ typedef struct
     // Type of the variable
     default_type_t type;
 
-    // If this is a key value, the original integer scancode we read from
-    // the config file before translating it to the internal key value.
-    // If zero, we didn't read this value from a config file.
-    int untranslated;
-
-    // The value we translated the scancode into when we read the 
-    // config file on startup.  If the variable value is different from
-    // this, it has been changed and needs to be converted; otherwise,
-    // use the 'untranslated' value.
-    int original_translated;
-
     // If true, this config variable has been bound to a variable
     // and is being used.
     boolean bound;
+
+    // Action ID for DEFAULT_INPUT.
+    int input_id;
 } default_t;
 
 typedef struct
@@ -126,10 +118,8 @@ typedef struct
 } default_collection_t;
 
 #define CONFIG_VARIABLE_GENERIC(name, type) \
-    { #name, {NULL}, type, 0, 0, false }
+    { #name, {NULL}, type, false, 0 }
 
-#define CONFIG_VARIABLE_KEY(name) \
-    CONFIG_VARIABLE_GENERIC(name, DEFAULT_KEY)
 #define CONFIG_VARIABLE_INT(name) \
     CONFIG_VARIABLE_GENERIC(name, DEFAULT_INT)
 #define CONFIG_VARIABLE_INT_HEX(name) \
@@ -138,18 +128,12 @@ typedef struct
     CONFIG_VARIABLE_GENERIC(name, DEFAULT_FLOAT)
 #define CONFIG_VARIABLE_STRING(name) \
     CONFIG_VARIABLE_GENERIC(name, DEFAULT_STRING)
+#define CONFIG_VARIABLE_INPUT(name) \
+    CONFIG_VARIABLE_GENERIC(name, DEFAULT_INPUT)
 // [PN] Emits a comment (or blank line) to the config file when saving.
 // Use: CONFIG_VARIABLE_COMMENT("Section title") or CONFIG_VARIABLE_COMMENT("")
 #define CONFIG_VARIABLE_COMMENT(text) \
-    { (text), {NULL}, DEFAULT_COMMENT, 0, 0, true }
-// [JN] Consolidated shortcut-macros for normal and alt binding.
-#define CONFIG_VARIABLE_KEYBIND(name1, name2) \
-    CONFIG_VARIABLE_GENERIC(name1, DEFAULT_KEY), \
-    CONFIG_VARIABLE_GENERIC(name2, DEFAULT_KEY)
-// [PN] Consolidated shortcut-macros for normal and alt mouse binding.
-#define CONFIG_VARIABLE_MOUSEBIND(name1, name2) \
-    CONFIG_VARIABLE_GENERIC(name1, DEFAULT_INT), \
-    CONFIG_VARIABLE_GENERIC(name2, DEFAULT_INT)
+    { (text), {NULL}, DEFAULT_COMMENT, true, 0 }
 
 
 //! @begin_config_file default
@@ -337,171 +321,129 @@ static default_t	doom_defaults_list[] =
     CONFIG_VARIABLE_COMMENT(""),
 
     //
-    // Keyboard controls
+    // Controls
     //
 
-    // Movement
-    CONFIG_VARIABLE_COMMENT("Keyboard controls"),
-    CONFIG_VARIABLE_KEYBIND(key_up, key_up2),
-    CONFIG_VARIABLE_KEYBIND(key_down, key_down2),
-    CONFIG_VARIABLE_KEYBIND(key_left, key_left2),
-    CONFIG_VARIABLE_KEYBIND(key_right, key_right2),
-    CONFIG_VARIABLE_KEYBIND(key_strafeleft, key_strafeleft2),
-    CONFIG_VARIABLE_KEYBIND(key_straferight, key_straferight2),
-    CONFIG_VARIABLE_KEYBIND(key_speed, key_speed2),
-    CONFIG_VARIABLE_KEYBIND(key_strafe, key_strafe2),
-    CONFIG_VARIABLE_KEYBIND(key_jump, key_jump2), // Hexen
-    CONFIG_VARIABLE_KEYBIND(key_180turn, key_180turn2),
-
-    // Action
-    CONFIG_VARIABLE_KEYBIND(key_fire, key_fire2),
-    CONFIG_VARIABLE_KEYBIND(key_use, key_use2),
-
-    // View
-    CONFIG_VARIABLE_KEYBIND(key_lookup, key_lookup2),
-    CONFIG_VARIABLE_KEYBIND(key_lookdown, key_lookdown2),
-    CONFIG_VARIABLE_KEYBIND(key_lookcenter, key_lookcenter2),
-
-    // Flying
-    CONFIG_VARIABLE_KEYBIND(key_flyup, key_flyup2),
-    CONFIG_VARIABLE_KEYBIND(key_flydown, key_flydown2),
-    CONFIG_VARIABLE_KEYBIND(key_flycenter, key_flycenter2),
-
-    // Inventory
-    CONFIG_VARIABLE_KEYBIND(key_invleft, key_invleft2),
-    CONFIG_VARIABLE_KEYBIND(key_invright, key_invright2),
-    CONFIG_VARIABLE_KEYBIND(key_useartifact, key_useartifact2),
-
-    // Advanced movement
+    CONFIG_VARIABLE_COMMENT("Controls"),
     CONFIG_VARIABLE_INT(always_run),
-    CONFIG_VARIABLE_KEYBIND(key_autorun, key_autorun2),
-    CONFIG_VARIABLE_KEYBIND(key_mouse_look, key_mouse_look2),
-    CONFIG_VARIABLE_KEYBIND(key_novert, key_novert2),
-    
-    // Special keys
-    CONFIG_VARIABLE_KEYBIND(key_prevlevel, key_prevlevel2),
-    CONFIG_VARIABLE_KEYBIND(key_reloadlevel, key_reloadlevel2),
-    CONFIG_VARIABLE_KEYBIND(key_nextlevel, key_nextlevel2),
-    CONFIG_VARIABLE_KEYBIND(key_demospeed, key_demospeed2),
-    CONFIG_VARIABLE_KEYBIND(key_flip_levels, key_flip_levels2),
-    CONFIG_VARIABLE_KEYBIND(key_widget_enable, key_widget_enable2),
-
-    // Special modes
-    CONFIG_VARIABLE_KEYBIND(key_spectator, key_spectator2), // RestlessRodent -- CRL
-    CONFIG_VARIABLE_KEYBIND(key_freeze, key_freeze2),
-    CONFIG_VARIABLE_KEYBIND(key_notarget, key_notarget2),
-    CONFIG_VARIABLE_KEYBIND(key_buddha, key_buddha2),
-    CONFIG_VARIABLE_KEYBIND(key_shorttics, key_shorttics2),
-    CONFIG_VARIABLE_KEYBIND(key_speed_up, key_speed_up2),
-    CONFIG_VARIABLE_KEYBIND(key_speed_down, key_speed_down2),
-    CONFIG_VARIABLE_KEYBIND(key_speed_reset, key_speed_reset2),
-    CONFIG_VARIABLE_KEYBIND(key_rewind, key_rewind2),
-
-    // Weapons
-    CONFIG_VARIABLE_KEYBIND(key_weapon1, key_weapon1_2),
-    CONFIG_VARIABLE_KEYBIND(key_weapon2, key_weapon2_2),
-    CONFIG_VARIABLE_KEYBIND(key_weapon3, key_weapon3_2),
-    CONFIG_VARIABLE_KEYBIND(key_weapon4, key_weapon4_2),
-    CONFIG_VARIABLE_KEYBIND(key_weapon5, key_weapon5_2),
-    CONFIG_VARIABLE_KEYBIND(key_weapon6, key_weapon6_2),
-    CONFIG_VARIABLE_KEYBIND(key_weapon7, key_weapon7_2),
-    CONFIG_VARIABLE_KEYBIND(key_weapon8, key_weapon8_2),
-    CONFIG_VARIABLE_KEYBIND(key_prevweapon, key_prevweapon2),
-    CONFIG_VARIABLE_KEYBIND(key_nextweapon, key_nextweapon2),
-
-    // Artifacts
-    CONFIG_VARIABLE_KEYBIND(key_arti_quartz, key_arti_quartz2),
-    CONFIG_VARIABLE_KEYBIND(key_arti_urn, key_arti_urn2),
-    CONFIG_VARIABLE_KEYBIND(key_arti_bomb, key_arti_bomb2),
-    CONFIG_VARIABLE_KEYBIND(key_arti_tome, key_arti_tome2),
-    CONFIG_VARIABLE_KEYBIND(key_arti_ring, key_arti_ring2),
-    CONFIG_VARIABLE_KEYBIND(key_arti_chaosdevice, key_arti_chaosdevice2),
-    CONFIG_VARIABLE_KEYBIND(key_arti_shadowsphere, key_arti_shadowsphere2),
-    CONFIG_VARIABLE_KEYBIND(key_arti_wings, key_arti_wings2),
-    CONFIG_VARIABLE_KEYBIND(key_arti_torch, key_arti_torch2),
-    CONFIG_VARIABLE_KEYBIND(key_arti_morph, key_arti_morph2),
-    CONFIG_VARIABLE_KEYBIND(key_arti_health, key_arti_health2),
-    CONFIG_VARIABLE_KEYBIND(key_arti_poisonbag, key_arti_poisonbag2),
-    CONFIG_VARIABLE_KEYBIND(key_arti_blastradius, key_arti_blastradius2),
-    CONFIG_VARIABLE_KEYBIND(key_arti_teleport, key_arti_teleport2),
-    CONFIG_VARIABLE_KEYBIND(key_arti_teleportother, key_arti_teleportother2),
-    CONFIG_VARIABLE_KEYBIND(key_arti_egg, key_arti_egg2),
-    CONFIG_VARIABLE_KEYBIND(key_arti_invulnerability, key_arti_invulnerability2),
-    CONFIG_VARIABLE_KEYBIND(key_arti_servant, key_arti_servant2),
-    CONFIG_VARIABLE_KEYBIND(key_arti_bracers, key_arti_bracers2),
-    CONFIG_VARIABLE_KEYBIND(key_arti_boots, key_arti_boots2),
-    CONFIG_VARIABLE_KEYBIND(key_arti_krater, key_arti_krater2),
-    CONFIG_VARIABLE_KEYBIND(key_arti_incant, key_arti_incant2),
-    CONFIG_VARIABLE_KEYBIND(key_arti_all, key_arti_all2),
-
-    // Automap
-    CONFIG_VARIABLE_KEYBIND(key_map_toggle, key_map_toggle2),
-    CONFIG_VARIABLE_KEYBIND(key_map_mini, key_map_mini2),
-    CONFIG_VARIABLE_KEYBIND(key_map_zoomin, key_map_zoomin2),
-    CONFIG_VARIABLE_KEYBIND(key_map_zoomout, key_map_zoomout2),
-    CONFIG_VARIABLE_KEYBIND(key_map_maxzoom, key_map_maxzoom2),
-    CONFIG_VARIABLE_KEYBIND(key_map_follow, key_map_follow2),
-    CONFIG_VARIABLE_KEYBIND(key_map_rotate, key_map_rotate2),
-    CONFIG_VARIABLE_KEYBIND(key_map_overlay, key_map_overlay2),
-    CONFIG_VARIABLE_KEYBIND(key_map_mousepan, key_map_mousepan2),
-    CONFIG_VARIABLE_KEYBIND(key_map_highlight, key_map_highlight2),
-    CONFIG_VARIABLE_KEYBIND(key_map_grid, key_map_grid2),
-    CONFIG_VARIABLE_KEYBIND(key_map_mark, key_map_mark2),
-    CONFIG_VARIABLE_KEYBIND(key_map_clearmark, key_map_clearmark2),
-    CONFIG_VARIABLE_KEY(key_map_north),
-    CONFIG_VARIABLE_KEY(key_map_south),
-    CONFIG_VARIABLE_KEY(key_map_east),
-    CONFIG_VARIABLE_KEY(key_map_west),
-
-    // Function keys
-    CONFIG_VARIABLE_KEYBIND(key_menu_help, key_menu_help2),
-    CONFIG_VARIABLE_KEYBIND(key_menu_save, key_menu_save2),
-    CONFIG_VARIABLE_KEYBIND(key_menu_load, key_menu_load2),
-    CONFIG_VARIABLE_KEYBIND(key_menu_volume, key_menu_volume2),
-    CONFIG_VARIABLE_KEYBIND(key_menu_detail, key_menu_detail2),
-    CONFIG_VARIABLE_KEYBIND(key_menu_qsave, key_menu_qsave2),
-    CONFIG_VARIABLE_KEYBIND(key_menu_endgame, key_menu_endgame2),
-    CONFIG_VARIABLE_KEYBIND(key_menu_messages, key_menu_messages2),
-    CONFIG_VARIABLE_KEYBIND(key_menu_qload, key_menu_qload2),
-    CONFIG_VARIABLE_KEYBIND(key_menu_quit, key_menu_quit2),
-    CONFIG_VARIABLE_KEYBIND(key_menu_gammad, key_menu_gammad2),
-    CONFIG_VARIABLE_KEYBIND(key_menu_gamma, key_menu_gamma2),
-    CONFIG_VARIABLE_KEYBIND(key_spy, key_spy2),
-
-    // Shortcut keys
-    CONFIG_VARIABLE_KEYBIND(key_pause, key_pause2),
-    CONFIG_VARIABLE_KEYBIND(key_menu_screenshot, key_menu_screenshot2),
-    CONFIG_VARIABLE_KEYBIND(key_menu_cleanshot, key_menu_cleanshot2),
-    CONFIG_VARIABLE_KEYBIND(key_message_refresh, key_message_refresh2),
-    CONFIG_VARIABLE_KEYBIND(key_message_refresh_hr, key_message_refresh_hr2),
-    CONFIG_VARIABLE_KEYBIND(key_demo_quit, key_demo_quit2),
-    CONFIG_VARIABLE_KEYBIND(key_switch_ost, key_switch_ost2),
-
-    // Multiplayer
-    CONFIG_VARIABLE_KEYBIND(key_multi_msg, key_multi_msg2),
-    CONFIG_VARIABLE_KEYBIND(key_multi_msgplayer1, key_multi_msgplayer1_2),
-    CONFIG_VARIABLE_KEYBIND(key_multi_msgplayer2, key_multi_msgplayer2_2),
-    CONFIG_VARIABLE_KEYBIND(key_multi_msgplayer3, key_multi_msgplayer3_2),
-    CONFIG_VARIABLE_KEYBIND(key_multi_msgplayer4, key_multi_msgplayer4_2),
-    CONFIG_VARIABLE_KEYBIND(key_multi_msgplayer5, key_multi_msgplayer5_2),
-    CONFIG_VARIABLE_KEYBIND(key_multi_msgplayer6, key_multi_msgplayer6_2),
-    CONFIG_VARIABLE_KEYBIND(key_multi_msgplayer7, key_multi_msgplayer7_2),
-    CONFIG_VARIABLE_KEYBIND(key_multi_msgplayer8, key_multi_msgplayer8_2),
-
-    // Special menu keys, not available for rebinding
-    CONFIG_VARIABLE_KEY(key_menu_activate),
-    CONFIG_VARIABLE_KEY(key_menu_up),
-    CONFIG_VARIABLE_KEY(key_menu_down),
-    CONFIG_VARIABLE_KEY(key_menu_left),
-    CONFIG_VARIABLE_KEY(key_menu_right),
-    CONFIG_VARIABLE_KEY(key_menu_back),
-    CONFIG_VARIABLE_KEY(key_menu_forward),
-    CONFIG_VARIABLE_KEY(key_menu_confirm),
-    CONFIG_VARIABLE_KEY(key_menu_abort),
-    CONFIG_VARIABLE_KEY(key_menu_incscreen),
-    CONFIG_VARIABLE_KEY(key_menu_decscreen),
-    CONFIG_VARIABLE_KEY(key_menu_del),
     CONFIG_VARIABLE_INT(vanilla_keyboard_mapping),
+    CONFIG_VARIABLE_COMMENT(""),
+
+    // Input bindings
+    CONFIG_VARIABLE_COMMENT("Input bindings"),
+    CONFIG_VARIABLE_INPUT(input_180turn),
+    CONFIG_VARIABLE_INPUT(input_arti_all),
+    CONFIG_VARIABLE_INPUT(input_arti_blastradius),
+    CONFIG_VARIABLE_INPUT(input_arti_bomb),
+    CONFIG_VARIABLE_INPUT(input_arti_boots),
+    CONFIG_VARIABLE_INPUT(input_arti_bracers),
+    CONFIG_VARIABLE_INPUT(input_arti_chaosdevice),
+    CONFIG_VARIABLE_INPUT(input_arti_egg),
+    CONFIG_VARIABLE_INPUT(input_arti_health),
+    CONFIG_VARIABLE_INPUT(input_arti_incant),
+    CONFIG_VARIABLE_INPUT(input_arti_invulnerability),
+    CONFIG_VARIABLE_INPUT(input_arti_krater),
+    CONFIG_VARIABLE_INPUT(input_arti_morph),
+    CONFIG_VARIABLE_INPUT(input_arti_poisonbag),
+    CONFIG_VARIABLE_INPUT(input_arti_quartz),
+    CONFIG_VARIABLE_INPUT(input_arti_ring),
+    CONFIG_VARIABLE_INPUT(input_arti_servant),
+    CONFIG_VARIABLE_INPUT(input_arti_shadowsphere),
+    CONFIG_VARIABLE_INPUT(input_arti_teleport),
+    CONFIG_VARIABLE_INPUT(input_arti_teleportother),
+    CONFIG_VARIABLE_INPUT(input_arti_tome),
+    CONFIG_VARIABLE_INPUT(input_arti_torch),
+    CONFIG_VARIABLE_INPUT(input_arti_urn),
+    CONFIG_VARIABLE_INPUT(input_arti_wings),
+    CONFIG_VARIABLE_INPUT(input_autorun),
+    CONFIG_VARIABLE_INPUT(input_buddha),
+    CONFIG_VARIABLE_INPUT(input_demo_quit),
+    CONFIG_VARIABLE_INPUT(input_demospeed),
+    CONFIG_VARIABLE_INPUT(input_down),
+    CONFIG_VARIABLE_INPUT(input_fire),
+    CONFIG_VARIABLE_INPUT(input_flip_levels),
+    CONFIG_VARIABLE_INPUT(input_flycenter),
+    CONFIG_VARIABLE_INPUT(input_flydown),
+    CONFIG_VARIABLE_INPUT(input_flyup),
+    CONFIG_VARIABLE_INPUT(input_freeze),
+    CONFIG_VARIABLE_INPUT(input_invleft),
+    CONFIG_VARIABLE_INPUT(input_invright),
+    CONFIG_VARIABLE_INPUT(input_jump),
+    CONFIG_VARIABLE_INPUT(input_left),
+    CONFIG_VARIABLE_INPUT(input_lookcenter),
+    CONFIG_VARIABLE_INPUT(input_lookdown),
+    CONFIG_VARIABLE_INPUT(input_lookup),
+    CONFIG_VARIABLE_INPUT(input_map_clearmark),
+    CONFIG_VARIABLE_INPUT(input_map_follow),
+    CONFIG_VARIABLE_INPUT(input_map_grid),
+    CONFIG_VARIABLE_INPUT(input_map_highlight),
+    CONFIG_VARIABLE_INPUT(input_map_mark),
+    CONFIG_VARIABLE_INPUT(input_map_maxzoom),
+    CONFIG_VARIABLE_INPUT(input_map_mini),
+    CONFIG_VARIABLE_INPUT(input_map_mousepan),
+    CONFIG_VARIABLE_INPUT(input_map_overlay),
+    CONFIG_VARIABLE_INPUT(input_map_rotate),
+    CONFIG_VARIABLE_INPUT(input_map_toggle),
+    CONFIG_VARIABLE_INPUT(input_map_zoomin),
+    CONFIG_VARIABLE_INPUT(input_map_zoomout),
+    CONFIG_VARIABLE_INPUT(input_menu_cleanshot),
+    CONFIG_VARIABLE_INPUT(input_menu_detail),
+    CONFIG_VARIABLE_INPUT(input_menu_endgame),
+    CONFIG_VARIABLE_INPUT(input_menu_gamma),
+    CONFIG_VARIABLE_INPUT(input_menu_gammad),
+    CONFIG_VARIABLE_INPUT(input_menu_help),
+    CONFIG_VARIABLE_INPUT(input_menu_load),
+    CONFIG_VARIABLE_INPUT(input_menu_messages),
+    CONFIG_VARIABLE_INPUT(input_menu_qload),
+    CONFIG_VARIABLE_INPUT(input_menu_qsave),
+    CONFIG_VARIABLE_INPUT(input_menu_quit),
+    CONFIG_VARIABLE_INPUT(input_menu_save),
+    CONFIG_VARIABLE_INPUT(input_menu_screenshot),
+    CONFIG_VARIABLE_INPUT(input_menu_volume),
+    CONFIG_VARIABLE_INPUT(input_message_refresh),
+    CONFIG_VARIABLE_INPUT(input_mouse_look),
+    CONFIG_VARIABLE_INPUT(input_multi_msg),
+    CONFIG_VARIABLE_INPUT(input_multi_msgplayer1),
+    CONFIG_VARIABLE_INPUT(input_multi_msgplayer2),
+    CONFIG_VARIABLE_INPUT(input_multi_msgplayer3),
+    CONFIG_VARIABLE_INPUT(input_multi_msgplayer4),
+    CONFIG_VARIABLE_INPUT(input_multi_msgplayer5),
+    CONFIG_VARIABLE_INPUT(input_multi_msgplayer6),
+    CONFIG_VARIABLE_INPUT(input_multi_msgplayer7),
+    CONFIG_VARIABLE_INPUT(input_multi_msgplayer8),
+    CONFIG_VARIABLE_INPUT(input_nextlevel),
+    CONFIG_VARIABLE_INPUT(input_nextweapon),
+    CONFIG_VARIABLE_INPUT(input_notarget),
+    CONFIG_VARIABLE_INPUT(input_novert),
+    CONFIG_VARIABLE_INPUT(input_pause),
+    CONFIG_VARIABLE_INPUT(input_prevlevel),
+    CONFIG_VARIABLE_INPUT(input_prevweapon),
+    CONFIG_VARIABLE_INPUT(input_reloadlevel),
+    CONFIG_VARIABLE_INPUT(input_rewind),
+    CONFIG_VARIABLE_INPUT(input_right),
+    CONFIG_VARIABLE_INPUT(input_shorttics),
+    CONFIG_VARIABLE_INPUT(input_spectator),
+    CONFIG_VARIABLE_INPUT(input_speed),
+    CONFIG_VARIABLE_INPUT(input_speed_down),
+    CONFIG_VARIABLE_INPUT(input_speed_reset),
+    CONFIG_VARIABLE_INPUT(input_speed_up),
+    CONFIG_VARIABLE_INPUT(input_spy),
+    CONFIG_VARIABLE_INPUT(input_strafe),
+    CONFIG_VARIABLE_INPUT(input_strafeleft),
+    CONFIG_VARIABLE_INPUT(input_straferight),
+    CONFIG_VARIABLE_INPUT(input_switch_ost),
+    CONFIG_VARIABLE_INPUT(input_up),
+    CONFIG_VARIABLE_INPUT(input_use),
+    CONFIG_VARIABLE_INPUT(input_useartifact),
+    CONFIG_VARIABLE_INPUT(input_weapon1),
+    CONFIG_VARIABLE_INPUT(input_weapon2),
+    CONFIG_VARIABLE_INPUT(input_weapon3),
+    CONFIG_VARIABLE_INPUT(input_weapon4),
+    CONFIG_VARIABLE_INPUT(input_weapon5),
+    CONFIG_VARIABLE_INPUT(input_weapon6),
+    CONFIG_VARIABLE_INPUT(input_weapon7),
+    CONFIG_VARIABLE_INPUT(input_weapon8),
+    CONFIG_VARIABLE_INPUT(input_widget_enable),
     CONFIG_VARIABLE_COMMENT(""),
 
     CONFIG_VARIABLE_COMMENT("Multiplayer"),
@@ -518,11 +460,7 @@ static default_t	doom_defaults_list[] =
     CONFIG_VARIABLE_STRING(chatmacro9),
     CONFIG_VARIABLE_COMMENT(""),
 
-    //
-    // Mouse controls
-    //
-
-    CONFIG_VARIABLE_COMMENT("Mouse controls"),
+    CONFIG_VARIABLE_COMMENT("Mouse settings"),
     CONFIG_VARIABLE_INT(mouse_enable),
     CONFIG_VARIABLE_INT(mouse_grab),
     CONFIG_VARIABLE_INT(mouse_novert),
@@ -533,59 +471,13 @@ static default_t	doom_defaults_list[] =
     CONFIG_VARIABLE_INT(mouse_xy_acceleration),
     CONFIG_VARIABLE_INT(mouse_strafe_divisor),
     CONFIG_VARIABLE_INT(mouse_look),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_fire, mouseb_fire2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_forward, mouseb_forward2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_speed, mouseb_speed2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_strafe, mouseb_strafe2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_use, mouseb_use2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_strafeleft, mouseb_strafeleft2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_straferight, mouseb_straferight2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_backward, mouseb_backward2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_prevweapon, mouseb_prevweapon2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_nextweapon, mouseb_nextweapon2),
-
-    // Heretic & Hexen: Inventory
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_invleft, mouseb_invleft2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_invright, mouseb_invright2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_useartifact, mouseb_useartifact2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_quartz, mouseb_arti_quartz2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_urn, mouseb_arti_urn2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_bomb, mouseb_arti_bomb2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_tome, mouseb_arti_tome2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_ring, mouseb_arti_ring2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_chaosdevice, mouseb_arti_chaosdevice2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_shadowsphere, mouseb_arti_shadowsphere2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_wings, mouseb_arti_wings2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_torch, mouseb_arti_torch2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_morph, mouseb_arti_morph2),
-
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_health, mouseb_arti_health2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_poisonbag, mouseb_arti_poisonbag2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_blastradius, mouseb_arti_blastradius2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_teleport, mouseb_arti_teleport2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_teleportother, mouseb_arti_teleportother2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_egg, mouseb_arti_egg2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_invulnerability, mouseb_arti_invulnerability2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_servant, mouseb_arti_servant2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_bracers, mouseb_arti_bracers2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_boots, mouseb_arti_boots2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_krater, mouseb_arti_krater2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_incant, mouseb_arti_incant2),
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_arti_all, mouseb_arti_all2),
-
-    // Hexen: Jump
-    CONFIG_VARIABLE_MOUSEBIND(mouseb_jump, mouseb_jump2),    
 
     // Heretic & Hexen: permanent "noartiskip" mode
     CONFIG_VARIABLE_INT(ctrl_noartiskip),
     CONFIG_VARIABLE_COMMENT(""),
 
-    //
-    // Joystick controls
-    //
-
-    CONFIG_VARIABLE_COMMENT("Joystick controls"),
-	CONFIG_VARIABLE_INT(gamepad_enable),
+    CONFIG_VARIABLE_COMMENT("Gamepad settings"),
+    CONFIG_VARIABLE_INT(gamepad_enable),
     CONFIG_VARIABLE_INT(gamepad_type),
     CONFIG_VARIABLE_STRING(joystick_guid),
     CONFIG_VARIABLE_INT(joystick_index),
@@ -604,7 +496,7 @@ static default_t	doom_defaults_list[] =
     CONFIG_VARIABLE_INT(joystick_x_dead_zone),
     CONFIG_VARIABLE_INT(joystick_y_dead_zone),
     CONFIG_VARIABLE_INT(joystick_strafe_dead_zone),
-    CONFIG_VARIABLE_INT(joystick_look_dead_zone),    
+    CONFIG_VARIABLE_INT(joystick_look_dead_zone),
     CONFIG_VARIABLE_INT(joystick_physical_button0),
     CONFIG_VARIABLE_INT(joystick_physical_button1),
     CONFIG_VARIABLE_INT(joystick_physical_button2),
@@ -616,23 +508,6 @@ static default_t	doom_defaults_list[] =
     CONFIG_VARIABLE_INT(joystick_physical_button8),
     CONFIG_VARIABLE_INT(joystick_physical_button9),
     CONFIG_VARIABLE_INT(joystick_physical_button10),
-    CONFIG_VARIABLE_INT(joybtn_use),
-    CONFIG_VARIABLE_INT(joybtn_strafe),
-    CONFIG_VARIABLE_INT(joybtn_fire),
-    CONFIG_VARIABLE_INT(joybtn_speed),
-    CONFIG_VARIABLE_INT(joybtn_jump),
-    CONFIG_VARIABLE_INT(joybtn_strafeleft),
-    CONFIG_VARIABLE_INT(joybtn_straferight),
-    CONFIG_VARIABLE_INT(joybtn_prevweapon),
-    CONFIG_VARIABLE_INT(joybtn_nextweapon),
-    CONFIG_VARIABLE_INT(joybtn_menu_activate),
-    CONFIG_VARIABLE_INT(joybtn_toggle_automap),
-    CONFIG_VARIABLE_INT(joybtn_useartifact),
-    CONFIG_VARIABLE_INT(joybtn_invleft),
-    CONFIG_VARIABLE_INT(joybtn_invright),
-    CONFIG_VARIABLE_INT(joybtn_flyup),
-    CONFIG_VARIABLE_INT(joybtn_flydown),
-    CONFIG_VARIABLE_INT(joybtn_flycenter),
     CONFIG_VARIABLE_COMMENT(""),
 
     // Widgets
@@ -787,41 +662,10 @@ static default_t *SearchCollection(default_collection_t *collection, const char 
     return NULL;
 }
 
-// Mapping from DOS keyboard scan code to internal key code (as defined
-// in doomkey.h). I think I (fraggle) reused this from somewhere else
-// but I can't find where. Anyway, notes:
-//  * KEY_PAUSE is wrong - it's in the KEY_NUMLOCK spot. This shouldn't
-//    matter in terms of Vanilla compatibility because neither of
-//    those were valid for key bindings.
-//  * There is no proper scan code for PrintScreen (on DOS machines it
-//    sends an interrupt). So I added a fake scan code of 126 for it.
-//    The presence of this is important so we can bind PrintScreen as
-//    a screenshot key.
-static const int scantokey[128] =
-{
-    0  ,    27,     '1',    '2',    '3',    '4',    '5',    '6',
-    '7',    '8',    '9',    '0',    '-',    '=',    KEY_BACKSPACE, 9,
-    'q',    'w',    'e',    'r',    't',    'y',    'u',    'i',
-    'o',    'p',    '[',    ']',    13,		KEY_RCTRL, 'a',    's',
-    'd',    'f',    'g',    'h',    'j',    'k',    'l',    ';',
-    '\'',   '`',    KEY_RSHIFT,'\\',   'z',    'x',    'c',    'v',
-    'b',    'n',    'm',    ',',    '.',    '/',    KEY_RSHIFT,KEYP_MULTIPLY,
-    KEY_RALT,  ' ',  KEY_CAPSLOCK,KEY_F1,  KEY_F2,   KEY_F3,   KEY_F4,   KEY_F5,
-    KEY_F6,   KEY_F7,   KEY_F8,   KEY_F9,   KEY_F10,  /*KEY_NUMLOCK?*/KEY_PAUSE,KEY_SCRLCK,KEY_HOME,
-    KEY_UPARROW,KEY_PGUP,KEY_MINUS,KEY_LEFTARROW,KEYP_5,KEY_RIGHTARROW,KEYP_PLUS,KEY_END,
-    KEY_DOWNARROW,KEY_PGDN,KEY_INS,KEY_DEL,0,   0,      0,      KEY_F11,
-    KEY_F12,  0,      0,      0,      0,      0,      0,      0,
-    0,      0,      0,      0,      0,      0,      0,      0,
-    0,      0,      0,      0,      0,      0,      0,      0,
-    0,      0,      0,      0,      0,      0,      0,      0,
-    0,      0,      0,      0,      0,      0,      KEY_PRTSCR, 0
-};
-
-
 static void SaveDefaultCollection(default_collection_t *collection)
 {
     default_t *defaults;
-    int i, v;
+    int i;
     FILE *f;
 	
     f = M_fopen(collection->filename, "w");
@@ -869,52 +713,6 @@ static void SaveDefaultCollection(default_collection_t *collection)
 
         switch (defaults[i].type) 
         {
-            case DEFAULT_KEY:
-
-                // use the untranslated version if we can, to reduce
-                // the possibility of screwing up the user's config
-                // file
-                
-                v = *defaults[i].location.i;
-
-                if (v == KEY_RSHIFT)
-                {
-                    // Special case: for shift, force scan code for
-                    // right shift, as this is what Vanilla uses.
-                    // This overrides the change check below, to fix
-                    // configuration files made by old versions that
-                    // mistakenly used the scan code for left shift.
-
-                    v = 54;
-                }
-                else if (defaults[i].untranslated
-                      && v == defaults[i].original_translated)
-                {
-                    // Has not been changed since the last time we
-                    // read the config file.
-
-                    v = defaults[i].untranslated;
-                }
-                else
-                {
-                    // search for a reverse mapping back to a scancode
-                    // in the scantokey table
-
-                    int s;
-
-                    for (s=0; s<128; ++s)
-                    {
-                        if (scantokey[s] == v)
-                        {
-                            v = s;
-                            break;
-                        }
-                    }
-                }
-
-	        fprintf(f, "%i", v);
-                break;
-
             case DEFAULT_INT:
 	        fprintf(f, "%i", *defaults[i].location.i);
                 break;
@@ -930,6 +728,14 @@ static void SaveDefaultCollection(default_collection_t *collection)
             case DEFAULT_STRING:
 	        fprintf(f,"\"%s\"", *defaults[i].location.s);
                 break;
+
+            case DEFAULT_INPUT:
+            {
+                char inputbuf[128];
+                I_Input_FormatConfig(defaults[i].input_id, inputbuf, sizeof(inputbuf));
+                fprintf(f, "%s", inputbuf);
+                break;
+            }
 
             case DEFAULT_COMMENT:
                 // [PN] Already emitted above; keep this case to silence -Wswitch.
@@ -958,8 +764,6 @@ static int ParseIntParameter(const char *strparm)
 
 static void SetVariable(default_t *def, const char *value)
 {
-    int intparm;
-
     // parameter found
 
     switch (def->type)
@@ -968,34 +772,13 @@ static void SetVariable(default_t *def, const char *value)
             *def->location.s = M_StringDuplicate(value);
             break;
 
+        case DEFAULT_INPUT:
+            I_Input_ParseConfig(def->input_id, value);
+            break;
+
         case DEFAULT_INT:
         case DEFAULT_INT_HEX:
             *def->location.i = ParseIntParameter(value);
-            break;
-
-        case DEFAULT_KEY:
-
-            // translate scancodes read from config
-            // file (save the old value in untranslated)
-
-            intparm = ParseIntParameter(value);
-            def->untranslated = intparm;
-            if (intparm >= 0 && intparm < 128)
-            {
-                intparm = scantokey[intparm];
-            }
-            else if (intparm >= 128 && intparm <= 255)
-            {
-                // [PN] Newer CRL keycodes that do not have a DOS scancode
-                // are saved directly, so keep them intact on load.
-            }
-            else
-            {
-                intparm = 0;
-            }
-
-            def->original_translated = intparm;
-            *def->location.i = intparm;
             break;
 
         case DEFAULT_FLOAT:
@@ -1209,10 +992,19 @@ void M_BindIntVariable(const char *name, int *location)
 
     variable = GetDefaultForName(name);
     assert(variable->type == DEFAULT_INT
-        || variable->type == DEFAULT_INT_HEX
-        || variable->type == DEFAULT_KEY);
+        || variable->type == DEFAULT_INT_HEX);
 
     variable->location.i = location;
+    variable->bound = true;
+}
+
+void M_BindInputVariable(const char *name, int input_id)
+{
+    default_t *variable = GetDefaultForName(name);
+
+    assert(variable->type == DEFAULT_INPUT);
+
+    variable->input_id = input_id;
     variable->bound = true;
 }
 
@@ -1236,14 +1028,6 @@ void M_BindStringVariable(const char *name, char **location)
 
     variable->location.s = location;
     variable->bound = true;
-}
-
-// [JN] Consolidated shortcut-function for normal and alt binding.
-
-void M_BindIntVariableKeybind(const char *name1, int *location1, const char *name2, int *location2)
-{
-    M_BindIntVariable(name1, location1);
-    M_BindIntVariable(name2, location2);
 }
 
 // Set the value of a particular variable; an API function for other

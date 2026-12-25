@@ -24,7 +24,6 @@
 #include "m_config.h"
 #include "m_misc.h"
 #include "doom/d_englsh.h"
-#include "m_controls.h"
 
 #include "multiplayer.h"
 #include "mode.h"
@@ -1158,38 +1157,4 @@ void BindMultiplayerVariables(void)
         M_BindStringVariable(buf, &chat_macros[i]);
     }
 
-    switch (gamemission)
-    {
-        case doom:
-            M_BindChatControls(4);
-            key_multi_msgplayer[0] = 'g';
-            key_multi_msgplayer[1] = 'i';
-            key_multi_msgplayer[2] = 'b';
-            key_multi_msgplayer[3] = 'r';
-            break;
-
-        case heretic:
-            M_BindChatControls(4);
-            key_multi_msgplayer[0] = 'g';
-            key_multi_msgplayer[1] = 'y';
-            key_multi_msgplayer[2] = 'r';
-            key_multi_msgplayer[3] = 'b';
-            break;
-
-        case hexen:
-            M_BindChatControls(8);
-            key_multi_msgplayer[0] = 'b';
-            key_multi_msgplayer[1] = 'r';
-            key_multi_msgplayer[2] = 'y';
-            key_multi_msgplayer[3] = 'g';
-            key_multi_msgplayer[4] = 'j';
-            key_multi_msgplayer[5] = 'w';
-            key_multi_msgplayer[6] = 'h';
-            key_multi_msgplayer[7] = 'p';
-            break;
-
-        default:
-            break;
-    }
 }
-

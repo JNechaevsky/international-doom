@@ -778,36 +778,10 @@ static void M_Bind_ToPlayer3 (int choice);
 static void M_Bind_ToPlayer4 (int choice);
 static void M_Bind_Reset (int choice);
 
-static void M_Choose_ID_MouseBinds (int choice);
-static void M_Draw_ID_MouseBinds (void);
-static void M_Bind_M_FireAttack (int choice);
-static void M_Bind_M_MoveForward (int choice);
-static void M_Bind_M_MoveBackward (int choice);
-static void M_Bind_M_Use (int choice);
-static void M_Bind_M_SpeedOn (int choice);
-static void M_Bind_M_StrafeOn (int choice);
-static void M_Bind_M_StrafeLeft (int choice);
-static void M_Bind_M_StrafeRight (int choice);
-static void M_Bind_M_PrevWeapon (int choice);
-static void M_Bind_M_NextWeapon (int choice);
-static void M_Bind_M_Reset (int choice);
-
-static void M_Choose_ID_GamepadBinds (int choice);
-static void M_Draw_ID_GamepadBinds (void);
+static void M_Choose_ID_GamepadSettings (int choice);
 static void M_Draw_ID_GamepadSettings_1 (void);
 static void M_Draw_ID_GamepadSettings_2 (void);
 static void M_ID_Gamepad_Enable (int choice);
-static void M_Bind_G_FireAttack (int choice);
-static void M_Bind_G_StrafeOn (int choice);
-static void M_Bind_G_Use (int choice);
-static void M_Bind_G_SpeedOn (int choice);
-static void M_Bind_G_StrafeLeft (int choice);
-static void M_Bind_G_StrafeRight (int choice);
-static void M_Bind_G_PrevWeapon (int choice);
-static void M_Bind_G_NextWeapon (int choice);
-static void M_Bind_G_Menu (int choice);
-static void M_Bind_G_Automap (int choice);
-static void M_Bind_G_Reset (int choice);
 static void M_ID_Gamepad_UseAnalog (int choice);
 static void M_ID_Gamepad_TurnSensitivity (int choice);
 static void M_ID_Gamepad_MoveSensitivity (int choice);
@@ -971,39 +945,11 @@ static void M_ScrollLevel (int choice);
 
 static void M_Choose_ID_Reset (int choice);
 
-// Keyboard binding prototypes
-static boolean KbdIsBinding;
-static int     keyToBind;
-
 static void    M_StartBind (int keynum);
-static void    M_CheckBind (int key);
-static void    M_DoBind (int keynum, int key);
 static void    M_ClearBind (int itemOn);
 static void    M_ResetBinds (void);
 static void    M_DrawBindKey (int itemNum, int yPos, int key1, int key2);
 static void    M_DrawBindFooter (char *pagenum, boolean drawPages);
-
-// Mouse binding prototypes
-static boolean MouseIsBinding;
-static int     btnToBind;
-
-static void    M_StartMouseBind (int btn);
-static void    M_CheckMouseBind (int btn);
-static void    M_DoMouseBind (int btnnum, int btn);
-static void    M_ClearMouseBind (int itemOn);
-static void    M_DrawBindButton (int itemNum, int yPos, int btn1, int btn2);
-static void    M_ResetMouseBinds (void);
-
-// Gamepad binding prototypes
-static boolean GamepadIsBinding;
-static int     joyToBind;
-
-static void    M_StartGamepadBind (int btn);
-static void    M_CheckGamepadBind (int btn);
-static void    M_DoGamepadBind (int btnnum, int btn);
-static void    M_ClearGamepadBind (int itemOn);
-static void    M_DrawBindGamepad (int itemNum, int yPos, int btn);
-static void    M_ResetGamepadBinds (void);
 static void    M_DrawGamepadPagesFooter (const char *pagenum);
 
 // Forward declarations for scrolling and remembering last pages.
@@ -1022,7 +968,6 @@ static menu_t ID_Def_Misc_1;
 static menu_t ID_Def_Misc_2;
 static menu_t ID_Def_Level_1;
 static menu_t ID_Def_Level_2;
-static menu_t ID_Def_GamepadBinds;
 static menu_t ID_Def_GamepadSettings_1;
 static menu_t ID_Def_GamepadSettings_2;
 
@@ -1073,7 +1018,7 @@ static void M_Choose_ID_Misc (int choice)
     M_SetupNextMenu(MiscMenus[Misc_Cur]);
 }
 
-// Remember last gamepad bindings page.
+// Remember last gamepad settings page.
 static int GamepadBinds_Cur;
 
 // [JN/PN] Utility function for scrolling pages by arrows / PG keys.
@@ -1113,7 +1058,7 @@ static void M_ScrollPages (boolean direction)
     else if (currentMenu == &ID_Def_Video_1) nextMenu = &ID_Def_Video_2;
     else if (currentMenu == &ID_Def_Video_2) nextMenu = &ID_Def_Video_1;
 
-    // Keyboard bindings:
+    // Binding pages:
     else if (currentMenu == &ID_Def_Keybinds_1) nextMenu = (direction ? &ID_Def_Keybinds_2 : &ID_Def_Keybinds_6);
     else if (currentMenu == &ID_Def_Keybinds_2) nextMenu = (direction ? &ID_Def_Keybinds_3 : &ID_Def_Keybinds_1);
     else if (currentMenu == &ID_Def_Keybinds_3) nextMenu = (direction ? &ID_Def_Keybinds_4 : &ID_Def_Keybinds_2);
@@ -1121,10 +1066,9 @@ static void M_ScrollPages (boolean direction)
     else if (currentMenu == &ID_Def_Keybinds_5) nextMenu = (direction ? &ID_Def_Keybinds_6 : &ID_Def_Keybinds_4);
     else if (currentMenu == &ID_Def_Keybinds_6) nextMenu = (direction ? &ID_Def_Keybinds_1 : &ID_Def_Keybinds_5);
 
-    // Gamepad bindings:
-    else if (currentMenu == &ID_Def_GamepadBinds) nextMenu = (direction ? &ID_Def_GamepadSettings_1 : &ID_Def_GamepadSettings_2);
-    else if (currentMenu == &ID_Def_GamepadSettings_1) nextMenu = (direction ? &ID_Def_GamepadSettings_2 : &ID_Def_GamepadBinds);
-    else if (currentMenu == &ID_Def_GamepadSettings_2) nextMenu = (direction ? &ID_Def_GamepadBinds : &ID_Def_GamepadSettings_1);
+    // Gamepad settings:
+    else if (currentMenu == &ID_Def_GamepadSettings_1) nextMenu = &ID_Def_GamepadSettings_2;
+    else if (currentMenu == &ID_Def_GamepadSettings_2) nextMenu = &ID_Def_GamepadSettings_1;
 
     // Gameplay features:
     else if (currentMenu == &ID_Def_Gameplay_1) nextMenu = (direction ? &ID_Def_Gameplay_2 : &ID_Def_Gameplay_3);
@@ -2504,22 +2448,21 @@ void M_ID_RemasterOST (int choice)
 
 static menuitem_t ID_Menu_Controls[]=
 {
-    { M_SWTC, "KEYBOARD BINDINGS",            M_Choose_ID_Keybinds,       'k' },
-    { M_SWTC, "MOUSE BINDINGS",               M_Choose_ID_MouseBinds,     'm' },
-    { M_SWTC, "GAMEPAD SETTINGS",             M_Choose_ID_GamepadBinds,   'g' },
+    { M_SWTC, "CONFIGURE BINDINGS",           M_Choose_ID_Keybinds,        'c' },
+    { M_SWTC, "GAMEPAD SETTINGS",             M_Choose_ID_GamepadSettings, 'g' },
     { M_SKIP, "", 0, '\0' },
-    { M_SLDR, "HORIZONTAL SENSITIVITY",       M_ID_Controls_Sensivity,    'h' },
-    { M_SKIP, "", 0, '\0' },
-    { M_SKIP, "", 0, '\0' },
-    { M_SLDR, "VERTICAL SENSITIVITY",         M_ID_Controls_Sensivity_y,  'v' },
+    { M_SLDR, "HORIZONTAL SENSITIVITY",       M_ID_Controls_Sensivity,     'h' },
     { M_SKIP, "", 0, '\0' },
     { M_SKIP, "", 0, '\0' },
-    { M_INPT, "ACCELERATION",                 M_ID_Controls_Acceleration, 'a', &M_ID_Controls_Acceleration_Input },
+    { M_SLDR, "VERTICAL SENSITIVITY",         M_ID_Controls_Sensivity_y,   'v' },
+    { M_SKIP, "", 0, '\0' },
+    { M_SKIP, "", 0, '\0' },
+    { M_INPT, "ACCELERATION",                 M_ID_Controls_Acceleration,  'a', &M_ID_Controls_Acceleration_Input },
     { M_INPT, "MOUSE STRAFE DIVISOR",         M_ID_Controls_StrafeDivisor, 'm', &M_ID_Controls_StrafeDivisor_Input },
-    { M_MUL2, "MOUSE LOOK",                   M_ID_Controls_MLook,        'm' },
-    { M_MUL2, "VERTICAL MOUSE MOVEMENT",      M_ID_Controls_NoVert,       'v' },
-    { M_MUL2, "INVERT VERTICAL AXIS",         M_ID_Controls_InvertY,      'v' },
-    { M_MUL2, "DOUBLE CLICK ACTS AS \"USE\"", M_ID_Controls_DblClck,      'd' },
+    { M_MUL2, "MOUSE LOOK",                   M_ID_Controls_MLook,         'm' },
+    { M_MUL2, "VERTICAL MOUSE MOVEMENT",      M_ID_Controls_NoVert,        'v' },
+    { M_MUL2, "INVERT VERTICAL AXIS",         M_ID_Controls_InvertY,       'v' },
+    { M_MUL2, "DOUBLE CLICK ACTS AS \"USE\"", M_ID_Controls_DblClck,       'd' },
 };
 
 static menu_t ID_Def_Controls =
@@ -2544,63 +2487,63 @@ static void M_Draw_ID_Controls (void)
 
     M_WriteTextCentered(9, "CONTROLS CONFIGURATION", cr[CR_YELLOW]);
     
-    M_WriteTextCentered(45, "MOUSE CONFIGURATION", cr[CR_YELLOW]);
+    M_WriteTextCentered(36, "MOUSE CONFIGURATION", cr[CR_YELLOW]);
 
-    M_DrawThermoFine(46, 63, 15, mouse_x_sensitivity, 4, 4);
-    M_ID_HandleSliderMouseControl(54, 63, 112, &mouse_x_sensitivity, false, 0, 28);
+    M_DrawThermoFine(46, 54, 15, mouse_x_sensitivity, 4, 3);
+    M_ID_HandleSliderMouseControl(54, 54, 112, &mouse_x_sensitivity, false, 0, 28);
     sprintf(str,"%d", mouse_x_sensitivity);
-    M_WriteTextGlow(184, 66, str,
+    M_WriteTextGlow(184, 57, str,
                         mouse_x_sensitivity > 28 ? cr[CR_GREEN] : NULL,
                             mouse_x_sensitivity > 28 ? cr[CR_GREEN_BRIGHT] : cr[CR_MENU_BRIGHT5],
-                                LINE_ALPHA(4));
+                                LINE_ALPHA(3));
 
-    M_DrawThermoFine(46, 90, 15, mouse_y_sensitivity, 4, 7);
-    M_ID_HandleSliderMouseControl(54, 90, 112, &mouse_y_sensitivity, false, 0, 28);
+    M_DrawThermoFine(46, 81, 15, mouse_y_sensitivity, 4, 6);
+    M_ID_HandleSliderMouseControl(54, 81, 112, &mouse_y_sensitivity, false, 0, 28);
     sprintf(str,"%d", mouse_y_sensitivity);
-    M_WriteTextGlow(184, 93, str,
+    M_WriteTextGlow(184, 84, str,
                         mouse_y_sensitivity > 28 ? cr[CR_GREEN] : NULL,
                             mouse_y_sensitivity > 28 ? cr[CR_GREEN_BRIGHT] : cr[CR_MENU_BRIGHT5],
-                                LINE_ALPHA(7));
+                                LINE_ALPHA(6));
 
     // Acceleration
     sprintf(str,"%d", mouse_xy_acceleration);
-    M_DrawNumericItem(10, 108, str,
+    M_DrawNumericItem(9, 99, str,
                         mouse_xy_acceleration == 0 ? cr[CR_DARKRED] : cr[CR_GREEN],
                             mouse_xy_acceleration == 0 ? cr[CR_RED_BRIGHT] : cr[CR_GREEN_BRIGHT]);
 
     // Mouse strafe divisor
     sprintf(str,"%d", mouse_strafe_divisor);
-    M_DrawNumericItem(11, 117, str,
+    M_DrawNumericItem(10, 108, str,
                         mouse_strafe_divisor == 4 ? cr[CR_DARKRED] : cr[CR_GREEN],
                             mouse_strafe_divisor == 4 ? cr[CR_RED_BRIGHT] : cr[CR_GREEN_BRIGHT]);
 
     // Mouse look
     sprintf(str, mouse_look ? "ON" : "OFF");
-    M_WriteTextGlow(M_ItemRightAlign(str), 126, str,
+    M_WriteTextGlow(M_ItemRightAlign(str), 117, str,
                         mouse_look ? cr[CR_GREEN] : cr[CR_DARKRED],
                             mouse_look ? cr[CR_GREEN_BRIGHT] : cr[CR_RED_BRIGHT],
-                                LINE_ALPHA(12));
+                                LINE_ALPHA(11));
 
     // Vertical mouse movement
     sprintf(str, mouse_novert ? "OFF" : "ON");
-    M_WriteTextGlow(M_ItemRightAlign(str), 135, str,
+    M_WriteTextGlow(M_ItemRightAlign(str), 126, str,
                         mouse_novert ? cr[CR_DARKRED] : cr[CR_GREEN],
                             mouse_novert ? cr[CR_RED_BRIGHT] : cr[CR_GREEN_BRIGHT],
-                                LINE_ALPHA(13));
+                                LINE_ALPHA(12));
     
     // Invert vertical axis
     sprintf(str, mouse_y_invert ? "ON" : "OFF");
-    M_WriteTextGlow(M_ItemRightAlign(str), 144, str,
+    M_WriteTextGlow(M_ItemRightAlign(str), 135, str,
                         mouse_y_invert ? cr[CR_GREEN] : cr[CR_DARKRED],
                             mouse_y_invert ? cr[CR_GREEN_BRIGHT] : cr[CR_RED_BRIGHT],
-                                LINE_ALPHA(14));
+                                LINE_ALPHA(13));
 
     // Double click acts as "use"
     sprintf(str, mouse_dclick_use ? "ON" : "OFF");
-    M_WriteTextGlow(M_ItemRightAlign(str), 153, str,
+    M_WriteTextGlow(M_ItemRightAlign(str), 144, str,
                         mouse_dclick_use ? cr[CR_DARKRED] : cr[CR_GREEN],
                             mouse_dclick_use ? cr[CR_RED_BRIGHT] : cr[CR_GREEN_BRIGHT],
-                                LINE_ALPHA(15));
+                                LINE_ALPHA(14));
 }
 
 static void M_ID_Controls_Sensivity (int choice)
@@ -2683,57 +2626,57 @@ static menu_t ID_Def_Keybinds_1 =
 
 static void M_Bind_MoveForward (int choice)
 {
-    M_StartBind(100);  // key_up
+    M_StartBind(INPUT_UP);
 }
 
 static void M_Bind_MoveBackward (int choice)
 {
-    M_StartBind(101);  // key_down
+    M_StartBind(INPUT_DOWN);
 }
 
 static void M_Bind_TurnLeft (int choice)
 {
-    M_StartBind(102);  // key_left
+    M_StartBind(INPUT_LEFT);
 }
 
 static void M_Bind_TurnRight (int choice)
 {
-    M_StartBind(103);  // key_right
+    M_StartBind(INPUT_RIGHT);
 }
 
 static void M_Bind_StrafeLeft (int choice)
 {
-    M_StartBind(104);  // key_strafeleft
+    M_StartBind(INPUT_STRAFELEFT);
 }
 
 static void M_Bind_StrafeRight (int choice)
 {
-    M_StartBind(105);  // key_straferight
+    M_StartBind(INPUT_STRAFERIGHT);
 }
 
 static void M_Bind_SpeedOn (int choice)
 {
-    M_StartBind(106);  // key_speed
+    M_StartBind(INPUT_SPEED);
 }
 
 static void M_Bind_StrafeOn (int choice)
 {
-    M_StartBind(107);  // key_strafe
+    M_StartBind(INPUT_STRAFE);
 }
 
 static void M_Bind_180Turn (int choice)
 {
-    M_StartBind(108);  // key_180turn
+    M_StartBind(INPUT_180TURN);
 }
 
 static void M_Bind_FireAttack (int choice)
 {
-    M_StartBind(109);  // key_fire
+    M_StartBind(INPUT_FIRE);
 }
 
 static void M_Bind_Use (int choice)
 {
-    M_StartBind(110);  // key_use
+    M_StartBind(INPUT_USE);
 }
 
 static void M_Draw_ID_Keybinds_1 (void)
@@ -2745,20 +2688,20 @@ static void M_Draw_ID_Keybinds_1 (void)
 
     M_WriteTextCentered(9, "MOVEMENT", cr[CR_YELLOW]);
 
-    M_DrawBindKey(0, 18, key_up, key_up2);
-    M_DrawBindKey(1, 27, key_down, key_down2);
-    M_DrawBindKey(2, 36, key_left, key_left2);
-    M_DrawBindKey(3, 45, key_right, key_right2);
-    M_DrawBindKey(4, 54, key_strafeleft, key_strafeleft2);
-    M_DrawBindKey(5, 63, key_straferight, key_straferight2);
-    M_DrawBindKey(6, 72, key_speed, key_speed2);
-    M_DrawBindKey(7, 81, key_strafe, key_strafe2);
-    M_DrawBindKey(8, 90, key_180turn, key_180turn2);
+    M_DrawBindKey(0, 18, 0, 0);
+    M_DrawBindKey(1, 27, 0, 0);
+    M_DrawBindKey(2, 36, 0, 0);
+    M_DrawBindKey(3, 45, 0, 0);
+    M_DrawBindKey(4, 54, 0, 0);
+    M_DrawBindKey(5, 63, 0, 0);
+    M_DrawBindKey(6, 72, 0, 0);
+    M_DrawBindKey(7, 81, 0, 0);
+    M_DrawBindKey(8, 90, 0, 0);
 
     M_WriteTextCentered(99, "ACTION", cr[CR_YELLOW]);
 
-    M_DrawBindKey(10, 108, key_fire, key_fire2);
-    M_DrawBindKey(11, 117, key_use, key_use2);
+    M_DrawBindKey(10, 108, 0, 0);
+    M_DrawBindKey(11, 117, 0, 0);
 
     M_DrawBindFooter("1", true);
 }
@@ -2800,72 +2743,72 @@ static menu_t ID_Def_Keybinds_2 =
 
 static void M_Bind_AlwaysRun (int choice)
 {
-    M_StartBind(200);  // key_autorun
+    M_StartBind(INPUT_AUTORUN);
 }
 
 static void M_Bind_MouseLook (int choice)
 {
-    M_StartBind(201);  // key_mouse_look
+    M_StartBind(INPUT_MOUSE_LOOK);
 }
 
 static void M_Bind_NoVert (int choice)
 {
-    M_StartBind(202);  // key_novert
+    M_StartBind(INPUT_NOVERT);
 }
 
 static void M_Bind_PrevLevel (int choice)
 {
-    M_StartBind(203);  // key_prevlevel
+    M_StartBind(INPUT_PREVLEVEL);
 }
 
 static void M_Bind_RestartLevel (int choice)
 {
-    M_StartBind(204);  // key_reloadlevel
+    M_StartBind(INPUT_RELOADLEVEL);
 }
 
 static void M_Bind_NextLevel (int choice)
 {
-    M_StartBind(205);  // key_nextlevel
+    M_StartBind(INPUT_NEXTLEVEL);
 }
 
 static void M_Bind_FastForward (int choice)
 {
-    M_StartBind(206);  // key_demospeed
+    M_StartBind(INPUT_DEMOSPEED);
 }
 
 static void M_Bind_FlipLevels (int choice)
 {
-    M_StartBind(207);  // key_flip_levels
+    M_StartBind(INPUT_FLIP_LEVELS);
 }
 
 static void M_Bind_ExtendedHUD (int choice)
 {
-    M_StartBind(208);  // key_widget_enable
+    M_StartBind(INPUT_WIDGET_ENABLE);
 }
 
 static void M_Bind_SpectatorMode (int choice)
 {
-    M_StartBind(209);  // key_spectator
+    M_StartBind(INPUT_SPECTATOR);
 }
 
 static void M_Bind_FreezeMode (int choice)
 {
-    M_StartBind(210);  // key_freeze
+    M_StartBind(INPUT_FREEZE);
 }
 
 static void M_Bind_NotargetMode (int choice)
 {
-    M_StartBind(211);  // key_notarget
+    M_StartBind(INPUT_NOTARGET);
 }
 
 static void M_Bind_BuddhaMode (int choice)
 {
-    M_StartBind(212);  // key_buddha
+    M_StartBind(INPUT_BUDDHA);
 }
 
 static void M_Bind_ShortTics (int choice)
 {
-    M_StartBind(213);  // key_shorttics
+    M_StartBind(INPUT_SHORTTICS);
 }
 
 static void M_Draw_ID_Keybinds_2 (void)
@@ -2877,27 +2820,27 @@ static void M_Draw_ID_Keybinds_2 (void)
 
     M_WriteTextCentered(9, "ADVANCED MOVEMENT", cr[CR_YELLOW]);
 
-    M_DrawBindKey(0, 18, key_autorun, key_autorun2);
-    M_DrawBindKey(1, 27, key_mouse_look, key_mouse_look2);
-    M_DrawBindKey(2, 36, key_novert, key_novert2);
+    M_DrawBindKey(0, 18, 0, 0);
+    M_DrawBindKey(1, 27, 0, 0);
+    M_DrawBindKey(2, 36, 0, 0);
 
 
     M_WriteTextCentered(45, "SPECIAL KEYS", cr[CR_YELLOW]);
 
-    M_DrawBindKey(4, 54, key_prevlevel, key_prevlevel2);
-    M_DrawBindKey(5, 63, key_reloadlevel, key_reloadlevel2);
-    M_DrawBindKey(6, 72, key_nextlevel, key_nextlevel2);
-    M_DrawBindKey(7, 81, key_demospeed, key_demospeed2);
-    M_DrawBindKey(8, 90, key_flip_levels, key_flip_levels2);
-    M_DrawBindKey(9, 99, key_widget_enable, key_widget_enable2);
+    M_DrawBindKey(4, 54, 0, 0);
+    M_DrawBindKey(5, 63, 0, 0);
+    M_DrawBindKey(6, 72, 0, 0);
+    M_DrawBindKey(7, 81, 0, 0);
+    M_DrawBindKey(8, 90, 0, 0);
+    M_DrawBindKey(9, 99, 0, 0);
 
     M_WriteTextCentered(108, "SPECIAL MODES", cr[CR_YELLOW]);
 
-    M_DrawBindKey(11, 117, key_spectator, key_spectator2);
-    M_DrawBindKey(12, 126, key_freeze, key_freeze2);
-    M_DrawBindKey(13, 135, key_notarget, key_notarget2);
-    M_DrawBindKey(14, 144, key_buddha, key_buddha2);
-    M_DrawBindKey(15, 153, key_shorttics, key_shorttics2);
+    M_DrawBindKey(11, 117, 0, 0);
+    M_DrawBindKey(12, 126, 0, 0);
+    M_DrawBindKey(13, 135, 0, 0);
+    M_DrawBindKey(14, 144, 0, 0);
+    M_DrawBindKey(15, 153, 0, 0);
 
     M_DrawBindFooter("2", true);
 }
@@ -2938,72 +2881,72 @@ static menu_t ID_Def_Keybinds_3 =
 
 static void M_Bind_IncreaseGameSpeed (int choice)
 {
-    M_StartBind(300);  // key_speed_up
+    M_StartBind(INPUT_SPEED_UP);
 }
 
 static void M_Bind_DecreaseGameSpeed (int choice)
 {
-    M_StartBind(301);  // key_speed_down
+    M_StartBind(INPUT_SPEED_DOWN);
 }
 
 static void M_Bind_ResetGameSpeed (int choice)
 {
-    M_StartBind(302);  // key_speed_reset
+    M_StartBind(INPUT_SPEED_RESET);
 }
 
 static void M_Bind_Rewind (int choice)
 {
-    M_StartBind(303);  // key_rewind
+    M_StartBind(INPUT_REWIND);
 }
 
 static void M_Bind_Weapon1 (int choice)
 {
-    M_StartBind(304);  // key_weapon1
+    M_StartBind(INPUT_WEAPON1);
 }
 
 static void M_Bind_Weapon2 (int choice)
 {
-    M_StartBind(305);  // key_weapon2
+    M_StartBind(INPUT_WEAPON2);
 }
 
 static void M_Bind_Weapon3 (int choice)
 {
-    M_StartBind(306);  // key_weapon3
+    M_StartBind(INPUT_WEAPON3);
 }
 
 static void M_Bind_Weapon4 (int choice)
 {
-    M_StartBind(307);  // key_weapon4
+    M_StartBind(INPUT_WEAPON4);
 }
 
 static void M_Bind_Weapon5 (int choice)
 {
-    M_StartBind(308);  // key_weapon5
+    M_StartBind(INPUT_WEAPON5);
 }
 
 static void M_Bind_Weapon6 (int choice)
 {
-    M_StartBind(309);  // key_weapon6
+    M_StartBind(INPUT_WEAPON6);
 }
 
 static void M_Bind_Weapon7 (int choice)
 {
-    M_StartBind(310);  // key_weapon7
+    M_StartBind(INPUT_WEAPON7);
 }
 
 static void M_Bind_Weapon8 (int choice)
 {
-    M_StartBind(311);  // key_weapon8
+    M_StartBind(INPUT_WEAPON8);
 }
 
 static void M_Bind_PrevWeapon (int choice)
 {
-    M_StartBind(312);  // key_prevweapon
+    M_StartBind(INPUT_PREVWEAPON);
 }
 
 static void M_Bind_NextWeapon (int choice)
 {
-    M_StartBind(313);  // key_nextweapon
+    M_StartBind(INPUT_NEXTWEAPON);
 }
 
 static void M_Draw_ID_Keybinds_3 (void)
@@ -3015,23 +2958,23 @@ static void M_Draw_ID_Keybinds_3 (void)
 
     M_WriteTextCentered(9, "SPECIAL MODES", cr[CR_YELLOW]);
 
-    M_DrawBindKey(0, 18, key_speed_up, key_speed_up2);
-    M_DrawBindKey(1, 27, key_speed_down, key_speed_down2);
-    M_DrawBindKey(2, 36, key_speed_reset, key_speed_reset2);
-    M_DrawBindKey(3, 45, key_rewind, key_rewind2);
+    M_DrawBindKey(0, 18, 0, 0);
+    M_DrawBindKey(1, 27, 0, 0);
+    M_DrawBindKey(2, 36, 0, 0);
+    M_DrawBindKey(3, 45, 0, 0);
 
     M_WriteTextCentered(54, "WEAPONS", cr[CR_YELLOW]);
 
-    M_DrawBindKey(5, 63, key_weapon1, key_weapon1_2);
-    M_DrawBindKey(6, 72, key_weapon2, key_weapon2_2);
-    M_DrawBindKey(7, 81, key_weapon3, key_weapon3_2);
-    M_DrawBindKey(8, 90, key_weapon4, key_weapon4_2);
-    M_DrawBindKey(9, 99, key_weapon5, key_weapon5_2);
-    M_DrawBindKey(10, 108, key_weapon6, key_weapon6_2);
-    M_DrawBindKey(11, 117, key_weapon7, key_weapon7_2);
-    M_DrawBindKey(12, 126, key_weapon8, key_weapon8_2);
-    M_DrawBindKey(13, 135, key_prevweapon, key_prevweapon2);
-    M_DrawBindKey(14, 144, key_nextweapon, key_nextweapon2);
+    M_DrawBindKey(5, 63, 0, 0);
+    M_DrawBindKey(6, 72, 0, 0);
+    M_DrawBindKey(7, 81, 0, 0);
+    M_DrawBindKey(8, 90, 0, 0);
+    M_DrawBindKey(9, 99, 0, 0);
+    M_DrawBindKey(10, 108, 0, 0);
+    M_DrawBindKey(11, 117, 0, 0);
+    M_DrawBindKey(12, 126, 0, 0);
+    M_DrawBindKey(13, 135, 0, 0);
+    M_DrawBindKey(14, 144, 0, 0);
     
     M_DrawBindFooter("3", true);
 }
@@ -3070,67 +3013,67 @@ static menu_t ID_Def_Keybinds_4 =
 
 static void M_Bind_ToggleMap (int choice)
 {
-    M_StartBind(400);  // key_map_toggle
+    M_StartBind(INPUT_MAP_TOGGLE);
 }
 
 static void M_Bind_ToggleMini (int choice)
 {
-    M_StartBind(401);  // key_map_mini
+    M_StartBind(INPUT_MAP_MINI);
 }
 
 static void M_Bind_ZoomIn (int choice)
 {
-    M_StartBind(402);  // key_map_zoomin
+    M_StartBind(INPUT_MAP_ZOOMIN);
 }
 
 static void M_Bind_ZoomOut (int choice)
 {
-    M_StartBind(403);  // key_map_zoomout
+    M_StartBind(INPUT_MAP_ZOOMOUT);
 }
 
 static void M_Bind_MaxZoom (int choice)
 {
-    M_StartBind(404);  // key_map_maxzoom
+    M_StartBind(INPUT_MAP_MAXZOOM);
 }
 
 static void M_Bind_FollowMode (int choice)
 {
-    M_StartBind(405);  // key_map_follow
+    M_StartBind(INPUT_MAP_FOLLOW);
 }
 
 static void M_Bind_RotateMode (int choice)
 {
-    M_StartBind(406);  // key_map_rotate
+    M_StartBind(INPUT_MAP_ROTATE);
 }
 
 static void M_Bind_OverlayMode (int choice)
 {
-    M_StartBind(407);  // key_map_overlay
+    M_StartBind(INPUT_MAP_OVERLAY);
 }
 
 static void M_Bind_PanMode (int choice)
 {
-    M_StartBind(408);  // key_map_mousepan
+    M_StartBind(INPUT_MAP_MOUSEPAN);
 }
 
 static void M_Bind_AM_Highlight (int choice)
 {
-    M_StartBind(409);  // key_map_highlight
+    M_StartBind(INPUT_MAP_HIGHLIGHT);
 }
 
 static void M_Bind_ToggleGrid (int choice)
 {
-    M_StartBind(410);  // key_map_grid
+    M_StartBind(INPUT_MAP_GRID);
 }
 
 static void M_Bind_AddMark (int choice)
 {
-    M_StartBind(411);  // key_map_mark
+    M_StartBind(INPUT_MAP_MARK);
 }
 
 static void M_Bind_ClearMark (int choice)
 {
-    M_StartBind(412);  // key_map_clearmark
+    M_StartBind(INPUT_MAP_CLEARMARK);
 }
 
 static void M_Draw_ID_Keybinds_4 (void)
@@ -3142,19 +3085,19 @@ static void M_Draw_ID_Keybinds_4 (void)
 
     M_WriteTextCentered(9, "AUTOMAP", cr[CR_YELLOW]);
 
-    M_DrawBindKey(0, 18, key_map_toggle, key_map_toggle2);
-    M_DrawBindKey(1, 27, key_map_mini, key_map_mini2);
-    M_DrawBindKey(2, 36, key_map_zoomin, key_map_zoomin2);
-    M_DrawBindKey(3, 45, key_map_zoomout, key_map_zoomout2);
-    M_DrawBindKey(4, 54, key_map_maxzoom, key_map_maxzoom2);
-    M_DrawBindKey(5, 63, key_map_follow, key_map_follow2);
-    M_DrawBindKey(6, 72, key_map_rotate, key_map_rotate2);
-    M_DrawBindKey(7, 81, key_map_overlay, key_map_overlay2);
-    M_DrawBindKey(8, 90, key_map_mousepan, key_map_mousepan2);
-    M_DrawBindKey(9, 99, key_map_highlight, key_map_highlight2);
-    M_DrawBindKey(10, 108, key_map_grid, key_map_grid2);
-    M_DrawBindKey(11, 117, key_map_mark, key_map_mark2);
-    M_DrawBindKey(12, 126, key_map_clearmark, key_map_clearmark2);
+    M_DrawBindKey(0, 18, 0, 0);
+    M_DrawBindKey(1, 27, 0, 0);
+    M_DrawBindKey(2, 36, 0, 0);
+    M_DrawBindKey(3, 45, 0, 0);
+    M_DrawBindKey(4, 54, 0, 0);
+    M_DrawBindKey(5, 63, 0, 0);
+    M_DrawBindKey(6, 72, 0, 0);
+    M_DrawBindKey(7, 81, 0, 0);
+    M_DrawBindKey(8, 90, 0, 0);
+    M_DrawBindKey(9, 99, 0, 0);
+    M_DrawBindKey(10, 108, 0, 0);
+    M_DrawBindKey(11, 117, 0, 0);
+    M_DrawBindKey(12, 126, 0, 0);
 
     M_DrawBindFooter("4", true);
 }
@@ -3193,67 +3136,67 @@ static menu_t ID_Def_Keybinds_5 =
 
 static void M_Bind_HelpScreen (int choice)
 {
-    M_StartBind(500);  // key_menu_help
+    M_StartBind(INPUT_MENU_HELP);
 }
 
 static void M_Bind_SaveGame (int choice)
 {
-    M_StartBind(501);  // key_menu_save
+    M_StartBind(INPUT_MENU_SAVE);
 }
 
 static void M_Bind_LoadGame (int choice)
 {
-    M_StartBind(502);  // key_menu_load
+    M_StartBind(INPUT_MENU_LOAD);
 }
 
 static void M_Bind_SoundVolume (int choice)
 {
-    M_StartBind(503);  // key_menu_volume
+    M_StartBind(INPUT_MENU_VOLUME);
 }
 
 static void M_Bind_ToggleDetail (int choice)
 {
-    M_StartBind(504);  // key_menu_detail
+    M_StartBind(INPUT_MENU_DETAIL);
 }
 
 static void M_Bind_QuickSave (int choice)
 {
-    M_StartBind(505);  // key_menu_qsave
+    M_StartBind(INPUT_MENU_QSAVE);
 }
 
 static void M_Bind_EndGame (int choice)
 {
-    M_StartBind(506);  // key_menu_endgame
+    M_StartBind(INPUT_MENU_ENDGAME);
 }
 
 static void M_Bind_ToggleMessages (int choice)
 {
-    M_StartBind(507);  // key_menu_messages
+    M_StartBind(INPUT_MENU_MESSAGES);
 }
 
 static void M_Bind_QuickLoad (int choice)
 {
-    M_StartBind(508);  // key_menu_qload
+    M_StartBind(INPUT_MENU_QLOAD);
 }
 
 static void M_Bind_QuitGame (int choice)
 {
-    M_StartBind(509);  // key_menu_quit
+    M_StartBind(INPUT_MENU_QUIT);
 }
 
 static void M_Bind_DecreaseGamma (int choice)
 {
-    M_StartBind(510);  // key_menu_gammad
+    M_StartBind(INPUT_MENU_GAMMAD);
 }
 
 static void M_Bind_IncreaseGamma (int choice)
 {
-    M_StartBind(511);  // key_menu_gamma
+    M_StartBind(INPUT_MENU_GAMMA);
 }
 
 static void M_Bind_MultiplayerSpy (int choice)
 {
-    M_StartBind(512);  // key_spy
+    M_StartBind(INPUT_SPY);
 }
 static void M_Draw_ID_Keybinds_5 (void)
 {
@@ -3264,19 +3207,19 @@ static void M_Draw_ID_Keybinds_5 (void)
 
     M_WriteTextCentered(9, "FUNCTION KEYS", cr[CR_YELLOW]);
 
-    M_DrawBindKey(0, 18, key_menu_help, key_menu_help2);
-    M_DrawBindKey(1, 27, key_menu_save, key_menu_save2);
-    M_DrawBindKey(2, 36, key_menu_load, key_menu_load2);
-    M_DrawBindKey(3, 45, key_menu_volume, key_menu_volume2);
-    M_DrawBindKey(4, 54, key_menu_detail, key_menu_detail2);
-    M_DrawBindKey(5, 63, key_menu_qsave, key_menu_qsave2);
-    M_DrawBindKey(6, 72, key_menu_endgame, key_menu_endgame2);
-    M_DrawBindKey(7, 81, key_menu_messages, key_menu_messages2);
-    M_DrawBindKey(8, 90, key_menu_qload, key_menu_qload2);
-    M_DrawBindKey(9, 99, key_menu_quit, key_menu_quit2);
-    M_DrawBindKey(10, 108, key_menu_gammad, key_menu_gammad2);
-    M_DrawBindKey(11, 117, key_menu_gamma, key_menu_gamma2);
-    M_DrawBindKey(12, 126, key_spy, key_spy2);
+    M_DrawBindKey(0, 18, 0, 0);
+    M_DrawBindKey(1, 27, 0, 0);
+    M_DrawBindKey(2, 36, 0, 0);
+    M_DrawBindKey(3, 45, 0, 0);
+    M_DrawBindKey(4, 54, 0, 0);
+    M_DrawBindKey(5, 63, 0, 0);
+    M_DrawBindKey(6, 72, 0, 0);
+    M_DrawBindKey(7, 81, 0, 0);
+    M_DrawBindKey(8, 90, 0, 0);
+    M_DrawBindKey(9, 99, 0, 0);
+    M_DrawBindKey(10, 108, 0, 0);
+    M_DrawBindKey(11, 117, 0, 0);
+    M_DrawBindKey(12, 126, 0, 0);
 
     M_DrawBindFooter("5", true);
 }
@@ -3288,9 +3231,9 @@ static void M_Draw_ID_Keybinds_5 (void)
 static menuitem_t ID_Menu_Keybinds_6[]=
 {
     { M_SWTC, "PAUSE GAME",                M_Bind_Pause,          'p' },
-    { M_SWTC, "SAVE A SCREENSHOT",         M_Bind_SaveScreenshot, 's' },
-    { M_SWTC, "SAVE A CLEAN SCREENSHOT",   M_Bind_SaveCleanshot,  's' },
-    { M_SWTC, "DISPLAY LAST MESSAGE",      M_Bind_LastMessage,    'd' },
+    { M_SWTC, "SCREENSHOT",                M_Bind_SaveScreenshot, 's' },
+    { M_SWTC, "CLEAN SCREENSHOT",          M_Bind_SaveCleanshot,  'c' },
+    { M_SWTC, "LAST MESSAGE",              M_Bind_LastMessage,    'l' },
     { M_SWTC, "FINISH DEMO RECORDING",     M_Bind_FinishDemo,     'f' },
     { M_SWTC, "SWITCH SOUNDTRACK",         M_Bind_SwitchOST,      's' },
     { M_SKIP, "", 0, '\0' },
@@ -3316,57 +3259,57 @@ static menu_t ID_Def_Keybinds_6 =
 
 static void M_Bind_Pause (int choice)
 {
-    M_StartBind(600);  // key_pause
+    M_StartBind(INPUT_PAUSE);
 }
 
 static void M_Bind_SaveScreenshot (int choice)
 {
-    M_StartBind(601);  // key_menu_screenshot
+    M_StartBind(INPUT_MENU_SCREENSHOT);
 }
 
 static void M_Bind_SaveCleanshot (int choice)
 {
-    M_StartBind(602);  // key_menu_cleanshot
+    M_StartBind(INPUT_MENU_CLEANSHOT);
 }
 
 static void M_Bind_LastMessage (int choice)
 {
-    M_StartBind(603);  // key_message_refresh
+    M_StartBind(INPUT_MESSAGE_REFRESH);
 }
 
 static void M_Bind_FinishDemo (int choice)
 {
-    M_StartBind(604);  // key_demo_quit
+    M_StartBind(INPUT_DEMO_QUIT);
 }
 
 static void M_Bind_SwitchOST (int choice)
 {
-    M_StartBind(605);  // key_switch_ost
+    M_StartBind(INPUT_SWITCH_OST);
 }
 
 static void M_Bind_SendMessage (int choice)
 {
-    M_StartBind(606);  // key_multi_msg
+    M_StartBind(INPUT_MULTI_MSG);
 }
 
 static void M_Bind_ToPlayer1 (int choice)
 {
-    M_StartBind(607);  // key_multi_msgplayer1
+    M_StartBind(INPUT_MULTI_MSGPLAYER1);
 }
 
 static void M_Bind_ToPlayer2 (int choice)
 {
-    M_StartBind(608);  // key_multi_msgplayer2
+    M_StartBind(INPUT_MULTI_MSGPLAYER2);
 }
 
 static void M_Bind_ToPlayer3 (int choice)
 {
-    M_StartBind(609);  // key_multi_msgplayer3
+    M_StartBind(INPUT_MULTI_MSGPLAYER3);
 }
 
 static void M_Bind_ToPlayer4 (int choice)
 {
-    M_StartBind(610);  // key_multi_msgplayer4
+    M_StartBind(INPUT_MULTI_MSGPLAYER4);
 }
 
 static void M_Bind_ResetResponse (int key)
@@ -3382,7 +3325,7 @@ static void M_Bind_ResetResponse (int key)
 static void M_Bind_Reset (int choice)
 {
     const char *resetwarning =
-	    M_StringJoin("RESET KEYBOARD BINDINGS TO DEFAULT VALUES?",
+	    M_StringJoin("RESET BINDINGS TO DEFAULT VALUES?",
                      "\n\n", PRESSYN, NULL);
 
     messageFillBG = true;
@@ -3398,278 +3341,41 @@ static void M_Draw_ID_Keybinds_6 (void)
 
     M_WriteTextCentered(9, "SHORTCUT KEYS", cr[CR_YELLOW]);
 
-    M_DrawBindKey(0, 18, key_pause, key_pause2);
-    M_DrawBindKey(1, 27, key_menu_screenshot, key_menu_screenshot2);
-    M_DrawBindKey(2, 36, key_menu_cleanshot, key_menu_cleanshot2);
-    M_DrawBindKey(3, 45, key_message_refresh, key_message_refresh2);
-    M_DrawBindKey(4, 54, key_demo_quit, key_demo_quit2);
-    M_DrawBindKey(5, 63, key_switch_ost, key_switch_ost2);
+    M_DrawBindKey(0, 18, 0, 0);
+    M_DrawBindKey(1, 27, 0, 0);
+    M_DrawBindKey(2, 36, 0, 0);
+    M_DrawBindKey(3, 45, 0, 0);
+    M_DrawBindKey(4, 54, 0, 0);
+    M_DrawBindKey(5, 63, 0, 0);
 
     M_WriteTextCentered(72, "MULTIPLAYER", cr[CR_YELLOW]);
 
-    M_DrawBindKey(7, 81, key_multi_msg, key_multi_msg2);
-    M_DrawBindKey(8, 90, key_multi_msgplayer[0], key_multi_msgplayer2[0]);
-    M_DrawBindKey(9, 99, key_multi_msgplayer[1], key_multi_msgplayer2[1]);
-    M_DrawBindKey(10, 108, key_multi_msgplayer[2], key_multi_msgplayer2[2]);
-    M_DrawBindKey(11, 117, key_multi_msgplayer[3], key_multi_msgplayer2[3]);
+    M_DrawBindKey(7, 81, 0, 0);
+    M_DrawBindKey(8, 90, 0, 0);
+    M_DrawBindKey(9, 99, 0, 0);
+    M_DrawBindKey(10, 108, 0, 0);
+    M_DrawBindKey(11, 117, 0, 0);
 
     M_WriteTextCentered(126, "RESET", cr[CR_YELLOW]);
 
     M_DrawBindFooter("6", true);
 }
 
-// -----------------------------------------------------------------------------
-// Mouse bindings
-// -----------------------------------------------------------------------------
-
-static menuitem_t ID_Menu_MouseBinds[]=
+static void M_Choose_ID_GamepadSettings (int choice)
 {
-    { M_SWTC, "FIRE/ATTACK",               M_Bind_M_FireAttack,   'f' },
-    { M_SWTC, "MOVE FORWARD",              M_Bind_M_MoveForward,  'm' },
-    { M_SWTC, "MOVE BACKWARD",             M_Bind_M_MoveBackward, 'm' },
-    { M_SWTC, "USE",                       M_Bind_M_Use,          'u' },
-    { M_SWTC, "SPEED ON",                  M_Bind_M_SpeedOn,      's' },
-    { M_SWTC, "STRAFE ON",                 M_Bind_M_StrafeOn,     's' },
-    { M_SWTC, "STRAFE LEFT",               M_Bind_M_StrafeLeft,   's' },
-    { M_SWTC, "STRAFE RIGHT",              M_Bind_M_StrafeRight,  's' },
-    { M_SWTC, "PREV WEAPON",               M_Bind_M_PrevWeapon,   'p' },
-    { M_SWTC, "NEXT WEAPON",               M_Bind_M_NextWeapon,   'n' },
-    { M_SKIP, "", 0, '\0' },
-    { M_SWTC, "RESET BINDINGS TO DEFAULT", M_Bind_M_Reset,        'r' },
-};
-
-static menu_t ID_Def_MouseBinds =
-{
-    ITEMCOUNT(ID_Menu_MouseBinds),
-    &ID_Def_Controls,
-    ID_Menu_MouseBinds,
-    M_Draw_ID_MouseBinds,
-    ID_MENU_LEFTOFFSET, ID_MENU_TOPOFFSET,
-    0,
-    true, false, false,
-};
-
-static void M_Choose_ID_MouseBinds (int choice)
-{
-    M_SetupNextMenu (&ID_Def_MouseBinds);
-}
-
-static void M_Bind_M_FireAttack (int choice)
-{
-    M_StartMouseBind(1000);  // mousebfire
-}
-
-static void M_Bind_M_MoveForward (int choice)
-{
-    M_StartMouseBind(1001);  // mousebforward
-}
-
-static void M_Bind_M_MoveBackward (int choice)
-{
-    M_StartMouseBind(1002);  // mousebbackward
-}
-
-static void M_Bind_M_Use (int choice)
-{
-    M_StartMouseBind(1003);  // mousebuse
-}
-
-static void M_Bind_M_SpeedOn (int choice)
-{
-    M_StartMouseBind(1004);  // mousebspeed
-}
-
-static void M_Bind_M_StrafeOn (int choice)
-{
-    M_StartMouseBind(1005);  // mousebstrafe
-}
-
-static void M_Bind_M_StrafeLeft (int choice)
-{
-    M_StartMouseBind(1006);  // mousebstrafeleft
-}
-
-static void M_Bind_M_StrafeRight (int choice)
-{
-    M_StartMouseBind(1007);  // mousebstraferight
-}
-
-static void M_Bind_M_PrevWeapon (int choice)
-{
-    M_StartMouseBind(1008);  // mousebprevweapon
-}
-
-static void M_Bind_M_NextWeapon (int choice)
-{
-    M_StartMouseBind(1009);  // mousebnextweapon
-}
-
-static void M_Bind_M_ResetResponse (int key)
-{
-    if (key != key_menu_confirm)
-    {
-        return;
-    }
-
-    M_ResetMouseBinds();
-}
-
-static void M_Bind_M_Reset (int choice)
-{
-    const char *resetwarning =
-	    M_StringJoin("RESET MOUSE BINDINGS TO DEFAULT VALUES?",
-                     "\n\n", PRESSYN, NULL);
-
-    messageFillBG = true;
-    M_StartMessage(resetwarning, M_Bind_M_ResetResponse, true);
-}
-
-static void M_Draw_ID_MouseBinds (void)
-{
-    st_fullupdate = true;
-
-    M_FillBackground();
-
-    M_WriteTextCentered(9, "MOUSE BINDINGS", cr[CR_YELLOW]);
-
-    M_DrawBindButton(0, 18, mousebfire, mousebfire2);
-    M_DrawBindButton(1, 27, mousebforward, mousebforward2);
-    M_DrawBindButton(2, 36, mousebbackward, mousebbackward2);
-    M_DrawBindButton(3, 45, mousebuse, mousebuse2);
-    M_DrawBindButton(4, 54, mousebspeed, mousebspeed2);
-    M_DrawBindButton(5, 63, mousebstrafe, mousebstrafe2);
-    M_DrawBindButton(6, 72, mousebstrafeleft, mousebstrafeleft2);
-    M_DrawBindButton(7, 81, mousebstraferight, mousebstraferight2);
-    M_DrawBindButton(8, 90, mousebprevweapon, mousebprevweapon2);
-    M_DrawBindButton(9, 99, mousebnextweapon, mousebnextweapon2);
-
-    M_WriteTextCentered(108, "RESET", cr[CR_YELLOW]);
-
-    M_DrawBindFooter(NULL, false);
-}
-
-// -----------------------------------------------------------------------------
-// Gamepad bindings
-// -----------------------------------------------------------------------------
-
-static menuitem_t ID_Menu_GamepadBinds[]=
-{
-    { M_SWTC, "GAMEPAD ENABLED",           M_ID_Gamepad_Enable,  'g' },
-    { M_SKIP, "", 0, '\0' },
-    { M_SWTC, "FIRE/ATTACK",               M_Bind_G_FireAttack,  'f' },
-    { M_SWTC, "STRAFE ON",                 M_Bind_G_StrafeOn,    's' },
-    { M_SWTC, "USE",                       M_Bind_G_Use,         'u' },
-    { M_SWTC, "SPEED ON",                  M_Bind_G_SpeedOn,     's' },
-    { M_SWTC, "STRAFE LEFT",               M_Bind_G_StrafeLeft,  's' },
-    { M_SWTC, "STRAFE RIGHT",              M_Bind_G_StrafeRight, 's' },
-    { M_SWTC, "PREV WEAPON",               M_Bind_G_PrevWeapon,  'p' },
-    { M_SWTC, "NEXT WEAPON",               M_Bind_G_NextWeapon,  'n' },
-    { M_SWTC, "ACTIVATE MENU",             M_Bind_G_Menu,        'a' },
-    { M_SWTC, "TOGGLE AUTOMAP",            M_Bind_G_Automap,     't' },
-    { M_SKIP, "", 0, '\0' },
-    { M_SWTC, "RESET BINDINGS TO DEFAULT", M_Bind_G_Reset,       'r' },
-};
-
-static menu_t ID_Def_GamepadBinds =
-{
-    ITEMCOUNT(ID_Menu_GamepadBinds),
-    &ID_Def_Controls,
-    ID_Menu_GamepadBinds,
-    M_Draw_ID_GamepadBinds,
-    ID_MENU_LEFTOFFSET, ID_MENU_TOPOFFSET,
-    0,
-    true, false, true,
-};
-
-static void M_Choose_ID_GamepadBinds (int choice)
-{
-    if (GamepadBinds_Cur == 1)
-    {
-        M_SetupNextMenu(&ID_Def_GamepadSettings_1);
-    }
-    else if (GamepadBinds_Cur == 2)
+    if (GamepadBinds_Cur == 2)
     {
         M_SetupNextMenu(&ID_Def_GamepadSettings_2);
     }
     else
     {
-        M_SetupNextMenu(&ID_Def_GamepadBinds);
+        M_SetupNextMenu(&ID_Def_GamepadSettings_1);
     }
 }
 
 static void M_ID_Gamepad_Enable (int choice)
 {
-	gamepad_enable ^= 1;
-}
-
-static void M_Bind_G_FireAttack (int choice)
-{
-    M_StartGamepadBind(2000);  // joybfire
-}
-
-static void M_Bind_G_StrafeOn (int choice)
-{
-    M_StartGamepadBind(2001);  // joybstrafe
-}
-
-static void M_Bind_G_Use (int choice)
-{
-    M_StartGamepadBind(2002);  // joybuse
-}
-
-static void M_Bind_G_SpeedOn (int choice)
-{
-    M_StartGamepadBind(2003);  // joybspeed
-}
-
-static void M_Bind_G_StrafeLeft (int choice)
-{
-    M_StartGamepadBind(2004);  // joybstrafeleft
-}
-
-static void M_Bind_G_StrafeRight (int choice)
-{
-    M_StartGamepadBind(2005);  // joybstraferight
-}
-
-static void M_Bind_G_PrevWeapon (int choice)
-{
-    M_StartGamepadBind(2006);  // joybprevweapon
-}
-
-static void M_Bind_G_NextWeapon (int choice)
-{
-    M_StartGamepadBind(2007);  // joybnextweapon
-}
-
-static void M_Bind_G_Menu (int choice)
-{
-    M_StartGamepadBind(2008);  // joybmenu
-}
-
-static void M_Bind_G_Automap (int choice)
-{
-    M_StartGamepadBind(2009);  // joybautomap
-}
-
-static void M_Bind_G_ResetResponse (int key)
-{
-    if (key != key_menu_confirm)
-    {
-        return;
-    }
-
-    M_ResetGamepadBinds();
-}
-
-static void M_Bind_G_Reset (int choice)
-{
-    const char *resetwarning =
-        M_StringJoin("RESET GAMEPAD BINDINGS TO DEFAULT VALUES?",
-                     "\n\n", PRESSYN, NULL);
-
-    messageFillBG = true;
-    M_StartMessage(resetwarning, M_Bind_G_ResetResponse, true);
+    gamepad_enable ^= 1;
 }
 
 static void M_DrawControllerName (void)
@@ -3679,44 +3385,6 @@ static void M_DrawControllerName (void)
 
     M_WriteTextCentered(148, "DETECTED CONTROLLER:", cr[CR_YELLOW]);
     M_WriteTextCentered(157, controller_name, controller_color);
-}
-
-static void M_Draw_ID_GamepadBinds (void)
-{
-    char str[16];
-
-    GamepadBinds_Cur = 0;
-
-    st_fullupdate = true;
-
-    M_FillBackground();
-
-    M_WriteTextCentered(9, "ENABLE GAMEPAD", cr[CR_YELLOW]);
-
-    sprintf(str, gamepad_enable ? "ON" : "OFF");
-    M_WriteTextGlow(M_ItemRightAlign(str), 18, str,
-                        gamepad_enable ? cr[CR_GREEN] : cr[CR_RED],
-                            gamepad_enable ? cr[CR_GREEN_BRIGHT] : cr[CR_RED_BRIGHT],
-                                LINE_ALPHA(0));
-
-    M_WriteTextCentered(27, "GAMEPAD BINDINGS", cr[CR_YELLOW]);
-
-    M_DrawBindGamepad(2, 36, joybfire);
-    M_DrawBindGamepad(3, 45, joybstrafe);
-    M_DrawBindGamepad(4, 54, joybuse);
-    M_DrawBindGamepad(5, 63, joybspeed);
-    M_DrawBindGamepad(6, 72, joybstrafeleft);
-    M_DrawBindGamepad(7, 81, joybstraferight);
-    M_DrawBindGamepad(8, 90, joybprevweapon);
-    M_DrawBindGamepad(9, 99, joybnextweapon);
-    M_DrawBindGamepad(10, 108, joybmenu);
-    M_DrawBindGamepad(11, 117, joybautomap);
-    M_WriteTextCentered(126, "RESET", cr[CR_YELLOW]);
-
-    M_DrawControllerName();
-    M_WriteTextCentered(171, "PRESS ENTER TO BIND, DEL TO CLEAR", cr[CR_MENU_DARK1]);
-
-    M_DrawGamepadPagesFooter("1");
 }
 
 // -----------------------------------------------------------------------------
@@ -3733,6 +3401,7 @@ static menuitem_t ID_Menu_GamepadSettings_1[]=
     { M_MUL1, "MOVE AXIS", M_ID_Gamepad_AxisY,                 'm' },
     { M_MUL1, "STRAFE AXIS", M_ID_Gamepad_AxisStrafe,          's' },
     { M_MUL1, "LOOK AXIS", M_ID_Gamepad_AxisLook,              'l' },
+    { M_SWTC, "GAMEPAD ENABLED", M_ID_Gamepad_Enable,          'g' },
 };
 
 static menu_t ID_Def_GamepadSettings_1 =
@@ -3832,8 +3501,14 @@ static void M_Draw_ID_GamepadSettings_1 (void)
                     joystick_look_axis < 0 ? cr[CR_RED] : cr[CR_GREEN],
                     joystick_look_axis < 0 ? cr[CR_RED_BRIGHT] : cr[CR_GREEN_BRIGHT], LINE_ALPHA(7));
 
+    // Gamepad enabled
+    sprintf(str, gamepad_enable ? "ON" : "OFF");
+    M_WriteTextGlow(M_ItemRightAlign(str), 90, str,
+                    gamepad_enable ? cr[CR_GREEN] : cr[CR_RED],
+                    gamepad_enable ? cr[CR_GREEN_BRIGHT] : cr[CR_RED_BRIGHT], LINE_ALPHA(8));
+
     M_DrawControllerName();
-    M_DrawGamepadPagesFooter("2");
+    M_DrawGamepadPagesFooter("1");
 }
 
 static void M_Draw_ID_GamepadSettings_2 (void)
@@ -3870,7 +3545,7 @@ static void M_Draw_ID_GamepadSettings_2 (void)
     M_WriteTextGlow(M_ItemRightAlign(str), 81, str, cr[CR_GREEN], cr[CR_GREEN_BRIGHT], LINE_ALPHA(7));
 
     M_DrawControllerName();
-    M_DrawGamepadPagesFooter("3");
+    M_DrawGamepadPagesFooter("2");
 }
 
 static void M_ID_Gamepad_UseAnalog (int choice)       { use_analog ^= 1; }
@@ -8123,7 +7798,6 @@ boolean M_Responder (event_t* ev)
     int             ch;
     int             key;
     int             i;
-    static unsigned int joybuttons_prev = 0;
     static unsigned int joybuttons_blocked = 0;
     static  int     mousewait = 0;
     static  int     mousey = 0;
@@ -8141,7 +7815,8 @@ boolean M_Responder (event_t* ev)
     {
         if (ev->type == ev_quit
         || (ev->type == ev_keydown
-        && (ev->data1 == key_menu_activate || ev->data1 == key_menu_quit)))
+        && ev->data1 == key_menu_activate)
+        || I_Input_Activated(INPUT_MENU_QUIT))
         {
             I_Quit();
             return true;
@@ -8181,39 +7856,33 @@ boolean M_Responder (event_t* ev)
     ch = 0;
     key = -1;
 
+    // [PN] Unified binding capture: first keyboard key, mouse button/wheel
+    // or gamepad button goes to the selected action.
+    if (I_Input_IsCapturing())
+    {
+        I_Input_CaptureEvent(ev);
+        if (ev->type == ev_joystick)
+        {
+            joybuttons_blocked |= (unsigned int) ev->data1;
+            joywait = I_GetTime() + 5;
+        }
+        else if (ev->type == ev_mouse)
+        {
+            mousewait = I_GetTime() + 5;
+        }
+        else if (ev->type == ev_keydown)
+        {
+            menu_mouse_allow = false;
+        }
+        return true;
+    }
+
     if (ev->type == ev_joystick)
     {
         const unsigned int pressed = (unsigned int) ev->data1;
 
         // [PN] Keep ignoring blocked buttons while they are still held.
         joybuttons_blocked &= pressed;
-
-        if (GamepadIsBinding)
-        {
-            // [PN] Bind only on fresh button press, ignoring already-held buttons.
-            const unsigned int newly_pressed = pressed & ~joybuttons_prev;
-
-            joybuttons_prev = pressed;
-
-            if (newly_pressed != 0)
-            {
-                for (int btn = 0; btn < MAX_VIRTUAL_BUTTONS; ++btn)
-                {
-                    if ((newly_pressed & (1u << btn)) != 0)
-                    {
-                        M_DoGamepadBind(joyToBind, btn);
-                        joyToBind = 0;
-                        GamepadIsBinding = false;
-                        // [PN] Prevent immediate re-trigger by the same held button.
-                        joybuttons_blocked |= (1u << btn);
-                        joywait = I_GetTime() + 5;
-                        return true;
-                    }
-                }
-            }
-
-            return false;
-        }
 
         // Simulate key presses from joystick events to interact with the menu.
 
@@ -8242,7 +7911,7 @@ boolean M_Responder (event_t* ev)
 #define JOY_BUTTON_MAPPED(x) ((x) >= 0)
 #define JOY_BUTTON_PRESSED(x) (JOY_BUTTON_MAPPED(x) && (pressed & ~joybuttons_blocked & (1u << (x))) != 0)
 
-        if (JOY_BUTTON_PRESSED(joybfire))
+        if (JOY_BUTTON_PRESSED(SDL_CONTROLLER_BUTTON_A))
         {
             // Simulate a 'Y' keypress when Doom show a Y/N dialog with Fire button.
             if (messageToPrint && messageNeedsInput)
@@ -8265,7 +7934,7 @@ boolean M_Responder (event_t* ev)
             }
             joywait = I_GetTime() + 5;
         }
-        if (JOY_BUTTON_PRESSED(joybuse))
+        if (JOY_BUTTON_PRESSED(SDL_CONTROLLER_BUTTON_X))
         {
             // Simulate a 'N' keypress when Doom show a Y/N dialog with Use button.
             if (messageToPrint && messageNeedsInput)
@@ -8283,13 +7952,12 @@ boolean M_Responder (event_t* ev)
             }
             joywait = I_GetTime() + 5;
         }
-        if (JOY_BUTTON_PRESSED(joybmenu))
+        if (JOY_BUTTON_PRESSED(SDL_CONTROLLER_BUTTON_START))
         {
             key = key_menu_activate;
             joywait = I_GetTime() + 5;
         }
 
-        joybuttons_prev = pressed;
     }
     else
     {
@@ -8339,17 +8007,6 @@ boolean M_Responder (event_t* ev)
                 mousex = lastx += 30;
             }
             */
-
-            // [JN] Handle mouse bindings before going any farther.
-            // Catch only button pressing events, i.e. ev->data1.
-            if (MouseIsBinding && ev->data1 && !ev->data2 && !ev->data3)
-            {
-                M_DoMouseBind(btnToBind, SDL_mouseButton);
-                btnToBind = 0;
-                MouseIsBinding = false;
-                mousewait = I_GetTime() + 5;
-                return true;
-            }
 
             if (ev->data1 & 1)
             {
@@ -8415,7 +8072,7 @@ boolean M_Responder (event_t* ev)
             if (ev->data1 & (1 << 4) && menuactive)  // Wheel down
             {
                 if (itemOn == -1
-                || (currentMenu->ScrollAR && !saveStringEnter && !KbdIsBinding))
+                || (currentMenu->ScrollAR && !saveStringEnter && !I_Input_IsCapturing()))
                 {
                     M_ScrollPages(1);
                 }
@@ -8432,7 +8089,7 @@ boolean M_Responder (event_t* ev)
             if (ev->data1 & (1 << 3) && menuactive)  // Wheel up
             {
                 if (itemOn == -1
-                || (currentMenu->ScrollAR && !saveStringEnter && !KbdIsBinding))
+                || (currentMenu->ScrollAR && !saveStringEnter && !I_Input_IsCapturing()))
                 {
                     M_ScrollPages(0);
                 }
@@ -8458,12 +8115,16 @@ boolean M_Responder (event_t* ev)
         }
     }
 
-    if (key == -1)
+    // [PN] Mouse/gamepad events without a fixed menu key may still activate
+    // bound shortcut actions below.
+    if (key == -1 && (ev == NULL || (ev->type != ev_mouse && ev->type != ev_joystick)))
         return false;
 
     // Save Game string input
     if (saveStringEnter)
     {
+        if (key == -1)
+            return false;
         switch(key)
         {
             case KEY_BACKSPACE:
@@ -8532,10 +8193,14 @@ boolean M_Responder (event_t* ev)
     // Take care of any messages that need input
     if (messageToPrint)
     {
+        // [PN] A bound quit shortcut may confirm the quit prompt from any device.
+        if (key == -1 && !(messageRoutine == M_QuitResponse && I_Input_Activated(INPUT_MENU_QUIT)))
+            return false;
+
         if (messageNeedsInput)
         {
             // [JN] Allow to exclusevely confirm quit game by pressing F10 again.
-            if (key == key_menu_quit && messageRoutine == M_QuitResponse)
+            if (I_Input_Activated(INPUT_MENU_QUIT) && messageRoutine == M_QuitResponse)
             {
                 I_Quit ();
                 return true;
@@ -8560,67 +8225,15 @@ boolean M_Responder (event_t* ev)
         if (currentMenu != &SaveDef && currentMenu != &LoadDef
         // [JN] Do not close Options menu after pressing "N" in End Game.
         &&  currentMenu != &ID_Def_Main
-        // [JN] Do not close bindings menu after keyboard/mouse/gamepad binds reset.
-        &&  currentMenu != &ID_Def_Keybinds_6
-        &&  currentMenu != &ID_Def_MouseBinds
-        &&  currentMenu != &ID_Def_GamepadBinds)
+        // [PN] Do not close bindings menu after resetting bindings.
+        &&  currentMenu != &ID_Def_Keybinds_6)
             menuactive = false;
         S_StartSound(NULL, sfx_swtchx);
         return true;
     }
 
-    // [JN] Handle keyboard bindings:
-    if (KbdIsBinding)
-    {
-        if (ev->type == ev_mouse)
-        {
-            // Reject mouse buttons, but keep binding active.
-            return false;
-        }
-
-        if (key == KEY_ESCAPE)
-        {
-            // Pressing ESC will cancel binding and leave key unchanged.
-            keyToBind = 0;
-            KbdIsBinding = false;
-            return false;
-        }
-        else
-        {
-            M_DoBind(keyToBind, key);
-            keyToBind = 0;
-            KbdIsBinding = false;
-            return true;
-        }
-    }
-
-    // [JN] Disallow keyboard pressing and stop binding
-    // while mouse binding is active.
-    if (MouseIsBinding)
-    {
-        if (ev->type != ev_mouse)
-        {
-            btnToBind = 0;
-            MouseIsBinding = false;
-            return false;
-        }
-    }
-
-    // [PN] Disallow non-joystick input while gamepad binding is active.
-    if (GamepadIsBinding)
-    {
-        if (key == KEY_ESCAPE)
-        {
-            joyToBind = 0;
-            GamepadIsBinding = false;
-            return false;
-        }
-
-        return false;
-    }
-
-    if ((devparm && (key == key_menu_help || key == key_menu_help2))
-    || (key != 0 && (key == key_menu_screenshot || key == key_menu_screenshot2)))
+    if (I_Input_Activated(INPUT_MENU_SCREENSHOT)
+    || (devparm && I_Input_Activated(INPUT_MENU_HELP)))
     {
         S_StartSound(NULL, sfx_tink);       // [JN] Add audible feedback
         G_ScreenShot ();
@@ -8628,7 +8241,7 @@ boolean M_Responder (event_t* ev)
     }
 
     // [PN] Clean screenshot.
-    if (key != 0 && (key == key_menu_cleanshot || key == key_menu_cleanshot2))
+    if (I_Input_Activated(INPUT_MENU_CLEANSHOT))
     {
         R_SetViewSize(15, dp_detail_level);
         S_StartSound(NULL, sfx_tink);
@@ -8653,7 +8266,7 @@ boolean M_Responder (event_t* ev)
             M_SizeDisplay(1);
             return true;
         }
-        else if (key == key_menu_help || key == key_menu_help2)     // Help key
+        else if (I_Input_Activated(INPUT_MENU_HELP))     // Help key
         {
             M_StartControlPanel ();
 
@@ -8666,21 +8279,21 @@ boolean M_Responder (event_t* ev)
             S_StartSound(NULL, sfx_swtchn);
             return true;
         }
-        else if (key == key_menu_save || key == key_menu_save2)     // Save
+        else if (I_Input_Activated(INPUT_MENU_SAVE))     // Save
         {
             M_StartControlPanel();
             S_StartSound(NULL, sfx_swtchn);
             M_SaveGame(0);
             return true;
         }
-        else if (key == key_menu_load || key == key_menu_load2)     // Load
+        else if (I_Input_Activated(INPUT_MENU_LOAD))     // Load
         {
             M_StartControlPanel();
             S_StartSound(NULL, sfx_swtchn);
             M_LoadGame(0);
             return true;
         }
-        else if (key == key_menu_volume || key == key_menu_volume2)   // Sound Volume
+        else if (I_Input_Activated(INPUT_MENU_VOLUME))   // Sound Volume
         {
             M_StartControlPanel();
             currentMenu = &SoundDef;
@@ -8688,44 +8301,44 @@ boolean M_Responder (event_t* ev)
             S_StartSound(NULL, sfx_swtchn);
             return true;
         }
-        else if (key == key_menu_detail || key == key_menu_detail2)   // Detail toggle
+        else if (I_Input_Activated(INPUT_MENU_DETAIL))   // Detail toggle
         {
             M_ChangeDetail(0);
             S_StartSound(NULL, sfx_swtchn);
             return true;
         }
-        else if (key == key_menu_qsave || key == key_menu_qsave2)    // Quicksave
+        else if (I_Input_Activated(INPUT_MENU_QSAVE))    // Quicksave
         {
             S_StartSound(NULL, sfx_swtchn);
             M_QuickSave();
             return true;
         }
-        else if (key == key_menu_endgame || key == key_menu_endgame2)  // End game
+        else if (I_Input_Activated(INPUT_MENU_ENDGAME))  // End game
         {
             S_StartSound(NULL, sfx_swtchn);
             M_EndGame(0);
             return true;
         }
-        else if (key == key_menu_messages || key == key_menu_messages2) // Toggle messages
+        else if (I_Input_Activated(INPUT_MENU_MESSAGES)) // Toggle messages
         {
             M_ChangeMessages(0);
             S_StartSound(NULL, sfx_swtchn);
             return true;
         }
-        else if (key == key_menu_qload || key == key_menu_qload2)    // Quickload
+        else if (I_Input_Activated(INPUT_MENU_QLOAD))    // Quickload
         {
             S_StartSound(NULL, sfx_swtchn);
             M_QuickLoad();
             return true;
         }
-        else if (key == key_menu_quit || key == key_menu_quit2)     // Quit DOOM
+        else if (I_Input_Activated(INPUT_MENU_QUIT))     // Quit DOOM
         {
             S_StartSound(NULL, sfx_swtchn);
             M_QuitDOOM(0);
             return true;
         }
         // [PN] Go to previous level.
-        else if ((singleplayer) && key != 0 && (key == key_prevlevel || key == key_prevlevel2))
+        else if (singleplayer && I_Input_Activated(INPUT_PREVLEVEL))
         {
             if (G_GotoPrevLevel())
             return true;
@@ -8733,7 +8346,7 @@ boolean M_Responder (event_t* ev)
         // [crispy] those two can be considered as shortcuts for the IDCLEV cheat
         // and should be treated as such, i.e. add "if (!netgame)"
         // [JN] Hovewer, allow while multiplayer demos.
-        else if ((!netgame || netdemo) && key != 0 && (key == key_reloadlevel || key == key_reloadlevel2))
+        else if ((!netgame || netdemo) && I_Input_Activated(INPUT_RELOADLEVEL))
         {
             if (demoplayback)
             {
@@ -8751,7 +8364,7 @@ boolean M_Responder (event_t* ev)
             if (G_ReloadLevel())
             return true;
         }
-        else if ((!netgame || netdemo) && key != 0 && (key == key_nextlevel || key == key_nextlevel2))
+        else if ((!netgame || netdemo) && I_Input_Activated(INPUT_NEXTLEVEL))
         {
             if (demoplayback)
             {
@@ -8767,10 +8380,9 @@ boolean M_Responder (event_t* ev)
     }
 
     // [JN] Allow to change gamma while active menu.
-    if (key == key_menu_gammad || key == key_menu_gammad2
-    ||  key == key_menu_gamma  || key == key_menu_gamma2)
+    if (I_Input_Activated(INPUT_MENU_GAMMAD) || I_Input_Activated(INPUT_MENU_GAMMA))
     {
-        const int dir = (key == key_menu_gamma || key == key_menu_gamma2) ? 1 /*right*/ : 0 /*left*/;
+        const int dir = I_Input_Activated(INPUT_MENU_GAMMA) ? 1 /*right*/ : 0 /*left*/;
 
         vid_gamma = M_INT_Slider(vid_gamma, 0, MAXGAMMA - 1, dir, false);
         CT_SetMessage(&players[consoleplayer], DEH_String(gammalvls[vid_gamma][0]), false, NULL);
@@ -8963,20 +8575,6 @@ boolean M_Responder (event_t* ev)
             M_ClearBind(itemOn);
             return true;
         }
-        // [JN] ...or clear mouse bind.
-        else
-        if (currentMenu == &ID_Def_MouseBinds)
-        {
-            M_ClearMouseBind(itemOn);
-            return true;
-        }
-        // [PN] ...or clear gamepad bind.
-        else
-        if (currentMenu == &ID_Def_GamepadBinds)
-        {
-            M_ClearGamepadBind(itemOn);
-            return true;
-        }
     }
     else if (key == KEY_PGUP)
     {
@@ -9043,7 +8641,7 @@ void M_StartControlPanel (void)
 static void M_ID_MenuMouseControl (void)
 {
     // Skip if mouse control disabled or any binding is active
-    if (!menu_mouse_allow || KbdIsBinding || MouseIsBinding || GamepadIsBinding)
+    if (!menu_mouse_allow || I_Input_IsCapturing())
         return;
 
     // Precompute scaled horizontal boundaries for the entire menu
@@ -9583,168 +9181,152 @@ void M_ConfirmDeleteGame (void)
 }
 
 
-// =============================================================================
-//
-//            [JN/PN] Keyboard, mouse and gamepad binding routines.
-//                   Drawing, coloring, checking and binding.
-//
-// =============================================================================
-
-enum {
-    keyboard,
-    mouse,
-    gamepad,
+const input_action_t input_actions[] =
+{
+    // Page 1
+    { INPUT_UP,          "input_up",          &ID_Def_Keybinds_1, 0,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, 'w'            }, { INPUT_TYPE_MOUSE,   2 }, { INPUT_TYPE_NONE,    0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_DOWN,        "input_down",        &ID_Def_Keybinds_1, 1,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, 's'            }, { INPUT_TYPE_NONE,    0 }, { INPUT_TYPE_NONE,    0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_LEFT,        "input_left",        &ID_Def_Keybinds_1, 2,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, KEY_LEFTARROW  }, { INPUT_TYPE_NONE,    0 }, { INPUT_TYPE_NONE,    0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_RIGHT,       "input_right",       &ID_Def_Keybinds_1, 3,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, KEY_RIGHTARROW }, { INPUT_TYPE_NONE,    0 }, { INPUT_TYPE_NONE,    0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_STRAFELEFT,  "input_strafeleft",  &ID_Def_Keybinds_1, 4,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, 'a'            }, { INPUT_TYPE_NONE,    0 }, { INPUT_TYPE_NONE,    0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_STRAFERIGHT, "input_straferight", &ID_Def_Keybinds_1, 5,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, 'd'            }, { INPUT_TYPE_NONE,    0 }, { INPUT_TYPE_NONE,    0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_SPEED,       "input_speed",       &ID_Def_Keybinds_1, 6,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, KEY_RSHIFT     }, { INPUT_TYPE_NONE,    0 }, { INPUT_TYPE_NONE,    0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_STRAFE,      "input_strafe",      &ID_Def_Keybinds_1, 7,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, KEY_RALT       }, { INPUT_TYPE_MOUSE,   1 }, { INPUT_TYPE_GAMEPAD, 1 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_180TURN,     "input_180turn",     &ID_Def_Keybinds_1, 8,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_NONE, 0             }, { INPUT_TYPE_NONE,    0 }, { INPUT_TYPE_NONE,    0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_FIRE,        "input_fire",        &ID_Def_Keybinds_1, 10, INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, KEY_RCTRL      }, { INPUT_TYPE_MOUSE,   0 }, { INPUT_TYPE_GAMEPAD, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_USE,         "input_use",         &ID_Def_Keybinds_1, 11, INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, ' '            }, { INPUT_TYPE_GAMEPAD, 2 }, { INPUT_TYPE_NONE,    0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    // Page 2
+    { INPUT_AUTORUN,       "input_autorun",       &ID_Def_Keybinds_2, 0,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, KEY_CAPSLOCK }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MOUSE_LOOK,    "input_mouse_look",    &ID_Def_Keybinds_2, 1,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_NONE, 0           }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_NOVERT,        "input_novert",        &ID_Def_Keybinds_2, 2,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_NONE, 0           }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_PREVLEVEL,     "input_prevlevel",     &ID_Def_Keybinds_2, 4,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_NONE, 0           }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_RELOADLEVEL,   "input_reloadlevel",   &ID_Def_Keybinds_2, 5,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_NONE, 0           }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_NEXTLEVEL,     "input_nextlevel",     &ID_Def_Keybinds_2, 6,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_NONE, 0           }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_DEMOSPEED,     "input_demospeed",     &ID_Def_Keybinds_2, 7,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_NONE, 0           }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_FLIP_LEVELS,   "input_flip_levels",   &ID_Def_Keybinds_2, 8,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_NONE, 0           }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_WIDGET_ENABLE, "input_widget_enable", &ID_Def_Keybinds_2, 9,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_NONE, 0           }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_SPECTATOR,     "input_spectator",     &ID_Def_Keybinds_2, 11, INPUT_GROUP_GLOBAL, { { INPUT_TYPE_NONE, 0           }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_FREEZE,        "input_freeze",        &ID_Def_Keybinds_2, 12, INPUT_GROUP_GLOBAL, { { INPUT_TYPE_NONE, 0           }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_NOTARGET,      "input_notarget",      &ID_Def_Keybinds_2, 13, INPUT_GROUP_GLOBAL, { { INPUT_TYPE_NONE, 0           }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_BUDDHA,        "input_buddha",        &ID_Def_Keybinds_2, 14, INPUT_GROUP_GLOBAL, { { INPUT_TYPE_NONE, 0           }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_SHORTTICS,     "input_shorttics",     &ID_Def_Keybinds_2, 15, INPUT_GROUP_GLOBAL, { { INPUT_TYPE_NONE, 0           }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    // Page 3
+    { INPUT_SPEED_UP,    "input_speed_up",    &ID_Def_Keybinds_3, 0,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_NONE, 0  }, { INPUT_TYPE_NONE,     0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_SPEED_DOWN,  "input_speed_down",  &ID_Def_Keybinds_3, 1,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_NONE, 0  }, { INPUT_TYPE_NONE,     0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_SPEED_RESET, "input_speed_reset", &ID_Def_Keybinds_3, 2,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_NONE, 0  }, { INPUT_TYPE_NONE,     0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_REWIND,      "input_rewind",      &ID_Def_Keybinds_3, 3,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_NONE, 0  }, { INPUT_TYPE_NONE,     0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_WEAPON1,     "input_weapon1",     &ID_Def_Keybinds_3, 5,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, '1' }, { INPUT_TYPE_NONE,     0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_WEAPON2,     "input_weapon2",     &ID_Def_Keybinds_3, 6,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, '2' }, { INPUT_TYPE_NONE,     0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_WEAPON3,     "input_weapon3",     &ID_Def_Keybinds_3, 7,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, '3' }, { INPUT_TYPE_NONE,     0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_WEAPON4,     "input_weapon4",     &ID_Def_Keybinds_3, 8,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, '4' }, { INPUT_TYPE_NONE,     0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_WEAPON5,     "input_weapon5",     &ID_Def_Keybinds_3, 9,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, '5' }, { INPUT_TYPE_NONE,     0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_WEAPON6,     "input_weapon6",     &ID_Def_Keybinds_3, 10, INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, '6' }, { INPUT_TYPE_NONE,     0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_WEAPON7,     "input_weapon7",     &ID_Def_Keybinds_3, 11, INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, '7' }, { INPUT_TYPE_NONE,     0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_WEAPON8,     "input_weapon8",     &ID_Def_Keybinds_3, 12, INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, '8' }, { INPUT_TYPE_NONE,     0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_PREVWEAPON,  "input_prevweapon",  &ID_Def_Keybinds_3, 13, INPUT_GROUP_GLOBAL, { { INPUT_TYPE_MOUSE, 4 }, { INPUT_TYPE_GAMEPAD,  9 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_NEXTWEAPON,  "input_nextweapon",  &ID_Def_Keybinds_3, 14, INPUT_GROUP_GLOBAL, { { INPUT_TYPE_MOUSE, 3 }, { INPUT_TYPE_GAMEPAD, 10 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    // Page 4
+    { INPUT_MAP_TOGGLE,    "input_map_toggle",    &ID_Def_Keybinds_4, 0,  INPUT_GROUP_GLOBAL,  { { INPUT_TYPE_KEY, KEY_TAB }, { INPUT_TYPE_GAMEPAD,      3 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MAP_MINI,      "input_map_mini",      &ID_Def_Keybinds_4, 1,  INPUT_GROUP_GLOBAL,  { { INPUT_TYPE_NONE, 0      }, { INPUT_TYPE_NONE,         0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MAP_ZOOMIN,    "input_map_zoomin",    &ID_Def_Keybinds_4, 2,  INPUT_GROUP_AUTOMAP, { { INPUT_TYPE_KEY, '='     }, { INPUT_TYPE_KEY,  KEYP_PLUS }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MAP_ZOOMOUT,   "input_map_zoomout",   &ID_Def_Keybinds_4, 3,  INPUT_GROUP_AUTOMAP, { { INPUT_TYPE_KEY, '-'     }, { INPUT_TYPE_KEY, KEYP_MINUS }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MAP_MAXZOOM,   "input_map_maxzoom",   &ID_Def_Keybinds_4, 4,  INPUT_GROUP_AUTOMAP, { { INPUT_TYPE_KEY, '0'     }, { INPUT_TYPE_NONE,         0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MAP_FOLLOW,    "input_map_follow",    &ID_Def_Keybinds_4, 5,  INPUT_GROUP_AUTOMAP, { { INPUT_TYPE_KEY, 'f'     }, { INPUT_TYPE_NONE,         0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MAP_ROTATE,    "input_map_rotate",    &ID_Def_Keybinds_4, 6,  INPUT_GROUP_AUTOMAP, { { INPUT_TYPE_KEY, 'r'     }, { INPUT_TYPE_NONE,         0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MAP_OVERLAY,   "input_map_overlay",   &ID_Def_Keybinds_4, 7,  INPUT_GROUP_AUTOMAP, { { INPUT_TYPE_KEY, 'o'     }, { INPUT_TYPE_NONE,         0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MAP_MOUSEPAN,  "input_map_mousepan",  &ID_Def_Keybinds_4, 8,  INPUT_GROUP_AUTOMAP, { { INPUT_TYPE_NONE, 0      }, { INPUT_TYPE_NONE,         0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MAP_HIGHLIGHT, "input_map_highlight", &ID_Def_Keybinds_4, 9,  INPUT_GROUP_AUTOMAP, { { INPUT_TYPE_KEY, 'h'     }, { INPUT_TYPE_NONE,         0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MAP_GRID,      "input_map_grid",      &ID_Def_Keybinds_4, 10, INPUT_GROUP_AUTOMAP, { { INPUT_TYPE_KEY, 'g'     }, { INPUT_TYPE_NONE,         0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MAP_MARK,      "input_map_mark",      &ID_Def_Keybinds_4, 11, INPUT_GROUP_AUTOMAP, { { INPUT_TYPE_KEY, 'm'     }, { INPUT_TYPE_NONE,         0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MAP_CLEARMARK, "input_map_clearmark", &ID_Def_Keybinds_4, 12, INPUT_GROUP_AUTOMAP, { { INPUT_TYPE_KEY, 'c'     }, { INPUT_TYPE_NONE,         0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    // Page 5
+    { INPUT_MENU_HELP,     "input_menu_help",     &ID_Def_Keybinds_5, 0,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, KEY_F1  }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MENU_SAVE,     "input_menu_save",     &ID_Def_Keybinds_5, 1,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, KEY_F2  }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MENU_LOAD,     "input_menu_load",     &ID_Def_Keybinds_5, 2,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, KEY_F3  }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MENU_VOLUME,   "input_menu_volume",   &ID_Def_Keybinds_5, 3,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, KEY_F4  }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MENU_DETAIL,   "input_menu_detail",   &ID_Def_Keybinds_5, 4,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, KEY_F5  }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MENU_QSAVE,    "input_menu_qsave",    &ID_Def_Keybinds_5, 5,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, KEY_F6  }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MENU_ENDGAME,  "input_menu_endgame",  &ID_Def_Keybinds_5, 6,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, KEY_F7  }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MENU_MESSAGES, "input_menu_messages", &ID_Def_Keybinds_5, 7,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, KEY_F8  }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MENU_QLOAD,    "input_menu_qload",    &ID_Def_Keybinds_5, 8,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, KEY_F9  }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MENU_QUIT,     "input_menu_quit",     &ID_Def_Keybinds_5, 9,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, KEY_F10 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MENU_GAMMAD,   "input_menu_gammad",   &ID_Def_Keybinds_5, 10, INPUT_GROUP_GLOBAL, { { INPUT_TYPE_NONE, 0      }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MENU_GAMMA,    "input_menu_gamma",    &ID_Def_Keybinds_5, 11, INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, KEY_F11 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_SPY,           "input_spy",           &ID_Def_Keybinds_5, 12, INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, KEY_F12 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    // Page 6
+    { INPUT_PAUSE,            "input_pause",            &ID_Def_Keybinds_6, 0,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, KEY_PAUSE  }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MENU_SCREENSHOT,  "input_menu_screenshot",  &ID_Def_Keybinds_6, 1,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, KEY_PRTSCR }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MENU_CLEANSHOT,   "input_menu_cleanshot",   &ID_Def_Keybinds_6, 2,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_NONE, 0         }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MESSAGE_REFRESH,  "input_message_refresh",  &ID_Def_Keybinds_6, 3,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, KEY_ENTER  }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_DEMO_QUIT,        "input_demo_quit",        &ID_Def_Keybinds_6, 4,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, 'q'        }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_SWITCH_OST,       "input_switch_ost",       &ID_Def_Keybinds_6, 5,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_NONE, 0         }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MULTI_MSG,        "input_multi_msg",        &ID_Def_Keybinds_6, 7,  INPUT_GROUP_GLOBAL, { { INPUT_TYPE_KEY, 't'        }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MULTI_MSGPLAYER1, "input_multi_msgplayer1", &ID_Def_Keybinds_6, 8,  INPUT_GROUP_CHAT,   { { INPUT_TYPE_KEY, 'g'        }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MULTI_MSGPLAYER2, "input_multi_msgplayer2", &ID_Def_Keybinds_6, 9,  INPUT_GROUP_CHAT,   { { INPUT_TYPE_KEY, 'i'        }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MULTI_MSGPLAYER3, "input_multi_msgplayer3", &ID_Def_Keybinds_6, 10, INPUT_GROUP_CHAT,   { { INPUT_TYPE_KEY, 'b'        }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
+    { INPUT_MULTI_MSGPLAYER4, "input_multi_msgplayer4", &ID_Def_Keybinds_6, 11, INPUT_GROUP_CHAT,   { { INPUT_TYPE_KEY, 'r'        }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 }, { INPUT_TYPE_NONE, 0 } } },
 };
 
-static struct {
-    int key;
-    char *name;
-} key_names[] = KEY_NAMES_ARRAY;
+const int input_action_count = sizeof(input_actions) / sizeof(input_actions[0]);
 
-static char *M_MakeBindName (int itemSetOn, int key, int type)
+// =============================================================================
+//
+//            [PN] Unified binding routines.
+//
+// =============================================================================
+
+static void M_StartBind (int action)
 {
-    if (itemOn == itemSetOn && (KbdIsBinding || MouseIsBinding || GamepadIsBinding))
-    {
-        return "?";  // Means binding now
-    }
-    else
-    {
-        if (type == keyboard)
-        {
-            for (int i = 0; (size_t)i < arrlen(key_names); ++i)
-            {
-                if (key_names[i].key == key)
-                    return key_names[i].name;
-            }
-            return "---";  // Means empty
-        }
-        else if (type == mouse)
-        {
-            char  num[8]; 
-
-            M_snprintf(num, 8, "%d", key + 1);
-            char *other_button = M_StringJoin("BTN", num, NULL);
-
-            switch (key)
-            {
-                case -1:  return  "---";         break;  // Means empty
-                case  0:  return  "LEFT";        break;
-                case  1:  return  "RIGHT";       break;
-                case  2:  return  "MIDDLE";      break;
-                case  3:  return  "WHLUP";       break;
-                case  4:  return  "WHLDN";       break;
-                default:  return  other_button;  break;
-            }
-        }
-        else
-        {
-            char num[8];
-
-            M_snprintf(num, 8, "%d", key + 1);
-            char *other_button = M_StringJoin("PAD", num, NULL);
-
-            switch (key)
-            {
-                case -1:                              return "---";
-                case SDL_CONTROLLER_BUTTON_A:         return "A";
-                case SDL_CONTROLLER_BUTTON_B:         return "B";
-                case SDL_CONTROLLER_BUTTON_X:         return "X";
-                case SDL_CONTROLLER_BUTTON_Y:         return "Y";
-                case SDL_CONTROLLER_BUTTON_BACK:      return "BACK";
-                case SDL_CONTROLLER_BUTTON_GUIDE:     return "GUIDE";
-                case SDL_CONTROLLER_BUTTON_START:     return "START";
-                case SDL_CONTROLLER_BUTTON_LEFTSTICK: return "LSTICK";
-                case SDL_CONTROLLER_BUTTON_RIGHTSTICK:return "RSTICK";
-                case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:  return "LSHOULDR";
-                case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return "RSHOULDR";
-                case SDL_CONTROLLER_BUTTON_DPAD_UP:   return "DPAD_UP";
-                case SDL_CONTROLLER_BUTTON_DPAD_DOWN: return "DPAD_DN";
-                case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return "DPAD_LT";
-                case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:return "DPAD_RT";
-                case GAMEPAD_BUTTON_TRIGGERLEFT:      return "LTRIGGER";
-                case GAMEPAD_BUTTON_TRIGGERRIGHT:     return "RTRIGGER";
-                default:                              return other_button;
-            }
-        }
-    }
+    I_Input_BeginCapture(action);
 }
 
-static char *M_NameBind (int itemSetOn, int key1, int key2, int type)
+// -----------------------------------------------------------------------------
+// M_ClearBind
+//  Clear all bindings of the action on the line where cursor is placed.
+// -----------------------------------------------------------------------------
+
+static void M_ClearBind (int item_On)
 {
-    static char buf[32];
-    const int empty_val = (type == keyboard ? 0 : -1);
+    const int action = I_Input_FindByMenuItem(currentMenu, item_On);
 
-    // Binding right now
-    if (itemOn == itemSetOn && (KbdIsBinding || MouseIsBinding || GamepadIsBinding))
-        return "?";
-
-    // Both empty
-    if (key1 == empty_val && key2 == empty_val)
-        return "---";
-
-    // Only one bind
-    if (key2 == empty_val) return M_MakeBindName(itemSetOn, key1, type);
-    if (key1 == empty_val) return M_MakeBindName(itemSetOn, key2, type);
-
-    // Both binds
-    const char *a = M_MakeBindName(itemSetOn, key1, type);
-    const char *b = M_MakeBindName(itemSetOn, key2, type);
-    M_snprintf(buf, sizeof(buf), "%s OR %s", a, b);
-    return buf;
+    if (action != -1)
+        I_Input_ClearAction(action);
 }
 
-static void M_DoBindAction (int *slot1, int *slot2, int key, int type)
+// -----------------------------------------------------------------------------
+// M_ResetBinds
+//  Reset all keyboard, mouse and gamepad bindings to defaults.
+// -----------------------------------------------------------------------------
+
+static void M_ResetBinds (void)
 {
-    const int empty_val = (type == keyboard ? 0 : -1);
+    I_Input_ResetDefaults();
+}
 
-    // [PN] 0) Ignore "empty" keys just in case
-    if (key == empty_val)
-    {
-        return;
-    }
+// -----------------------------------------------------------------------------
+// M_DrawBindKey
+//  Draw all bindings of an action as a comma-separated list.
+// -----------------------------------------------------------------------------
 
-    // [PN] 1) Toggle: re-binding the same key removes it
-    if (*slot1 == key)
-    {
-        // clear primary slot and compact in-place: move alt -> primary
-        *slot1 = empty_val;
-        if (*slot2 != empty_val)
-        {
-            *slot1 = *slot2;
-            *slot2 = empty_val;
-        }
-        return;
-    }
-    if (*slot2 == key)
-    {
-        // clear only the alt slot
-        *slot2 = empty_val;
-        return;
-    }
+static void M_DrawBindKey (int itemNum, int yPos, int key1, int key2)
+{
+    const int action = I_Input_FindByMenuItem(currentMenu, itemNum);
+    const char *text = (action != -1) ? I_Input_ActionDisplay(action) : "---";
+    const boolean empty = (action == -1) || I_Input_ActionEmpty(action);
+    const boolean capturing = (action != -1) && I_Input_IsCapturingAction(action);
 
-    // [PN] 2) Global de-dup: remove this key from all other actions (both slots)
-    if (type == keyboard)
-    {
-        M_CheckBind(key);
-    }
-    else if (type == mouse)
-    {
-        M_CheckMouseBind(key);
-    }
-    else
-    {
-        M_CheckGamepadBind(key);
-    }
+    (void) key1;
+    (void) key2;
 
-    // [PN] 3) Assign: to first empty; if both occupied, overwrite alt
-    if (*slot1 == empty_val)      *slot1 = key;
-    else if (*slot2 == empty_val) *slot2 = key;
-    else                          *slot2 = key;
+    M_WriteTextGlow(M_ItemRightAlign(text), yPos, text,
+        itemOn == itemNum && capturing ? cr[CR_YELLOW] : (empty ? cr[CR_RED] : cr[CR_GREEN]),
+        itemOn == itemNum && capturing ? cr[CR_YELLOW_BRIGHT] : (empty ? cr[CR_RED_BRIGHT] : cr[CR_GREEN_BRIGHT]),
+        LINE_ALPHA(itemNum));
 }
 
 // -----------------------------------------------------------------------------
 // M_DrawBindFooter
-//  Draw footer in key binding pages with numeration.
+//  Draw footer in binding pages with numeration.
 // -----------------------------------------------------------------------------
 
 static void M_DrawBindFooter (char *pagenum, boolean drawPages)
@@ -9766,556 +9348,12 @@ static void M_DrawBindFooter (char *pagenum, boolean drawPages)
 
 // -----------------------------------------------------------------------------
 // M_DrawGamepadPagesFooter
-//  Draw footer for gamepad bindings pages with 3-page numeration.
+//  Draw footer for gamepad settings pages with 2-page numeration.
 // -----------------------------------------------------------------------------
 
 static void M_DrawGamepadPagesFooter (const char *pagenum)
 {
     M_WriteText(ID_MENU_LEFTOFFSET, 180, "< PGUP", cr[CR_MENU_DARK3]);
-    M_WriteTextCentered(180, M_StringJoin("PAGE ", pagenum, "/3", NULL), cr[CR_MENU_DARK2]);
+    M_WriteTextCentered(180, M_StringJoin("PAGE ", pagenum, "/2", NULL), cr[CR_MENU_DARK2]);
     M_WriteText(ORIGWIDTH - ID_MENU_LEFTOFFSET - M_StringWidth("PGDN >"), 180, "PGDN >", cr[CR_MENU_DARK3]);
-}
-
-
-// =============================================================================
-//
-//                            Keyboard binding routines
-//
-// =============================================================================
-
-typedef enum
-{
-    KBS_GLOBAL,
-    KBS_AUTOMAP_ONLY,
-    KBS_SENDTO_ONLY,
-} keybind_scope_t;
-
-typedef struct
-{
-    int bindnum;
-    const menu_t *menu;
-    int item;
-    int *slot1;
-    int *slot2;
-    int default1;
-    int default2;
-    keybind_scope_t scope;
-} KeyBindEntry_t;
-
-#define KEYBIND_ENTRY(bindnum, menu_ptr, item_idx, key1, key2, def1, def2, scope_mode) \
-    { bindnum, menu_ptr, item_idx, &(key1), &(key2), def1, def2, scope_mode }
-
-static const KeyBindEntry_t keybinds[] =
-{
-    // Page 1
-    KEYBIND_ENTRY(100, &ID_Def_Keybinds_1, 0,  key_up,          key_up2,          'w',            0, KBS_GLOBAL),
-    KEYBIND_ENTRY(101, &ID_Def_Keybinds_1, 1,  key_down,        key_down2,        's',            0, KBS_GLOBAL),
-    KEYBIND_ENTRY(102, &ID_Def_Keybinds_1, 2,  key_left,        key_left2,        KEY_LEFTARROW,  0, KBS_GLOBAL),
-    KEYBIND_ENTRY(103, &ID_Def_Keybinds_1, 3,  key_right,       key_right2,       KEY_RIGHTARROW, 0, KBS_GLOBAL),
-    KEYBIND_ENTRY(104, &ID_Def_Keybinds_1, 4,  key_strafeleft,  key_strafeleft2,  'a',            0, KBS_GLOBAL),
-    KEYBIND_ENTRY(105, &ID_Def_Keybinds_1, 5,  key_straferight, key_straferight2, 'd',            0, KBS_GLOBAL),
-    KEYBIND_ENTRY(106, &ID_Def_Keybinds_1, 6,  key_speed,       key_speed2,       KEY_RSHIFT,     0, KBS_GLOBAL),
-    KEYBIND_ENTRY(107, &ID_Def_Keybinds_1, 7,  key_strafe,      key_strafe2,      KEY_RALT,       0, KBS_GLOBAL),
-    KEYBIND_ENTRY(108, &ID_Def_Keybinds_1, 8,  key_180turn,     key_180turn2,     0,              0, KBS_GLOBAL),
-    KEYBIND_ENTRY(109, &ID_Def_Keybinds_1, 10, key_fire,        key_fire2,        KEY_RCTRL,      0, KBS_GLOBAL),
-    KEYBIND_ENTRY(110, &ID_Def_Keybinds_1, 11, key_use,         key_use2,         ' ',            0, KBS_GLOBAL),
-
-    // Page 2
-    KEYBIND_ENTRY(200, &ID_Def_Keybinds_2, 0,  key_autorun,       key_autorun2,       KEY_CAPSLOCK, 0, KBS_GLOBAL),
-    KEYBIND_ENTRY(201, &ID_Def_Keybinds_2, 1,  key_mouse_look,    key_mouse_look2,    0,            0, KBS_GLOBAL),
-    KEYBIND_ENTRY(202, &ID_Def_Keybinds_2, 2,  key_novert,        key_novert2,        0,            0, KBS_GLOBAL),
-    KEYBIND_ENTRY(203, &ID_Def_Keybinds_2, 4,  key_prevlevel,     key_prevlevel2,     0,            0, KBS_GLOBAL),
-    KEYBIND_ENTRY(204, &ID_Def_Keybinds_2, 5,  key_reloadlevel,   key_reloadlevel2,   0,            0, KBS_GLOBAL),
-    KEYBIND_ENTRY(205, &ID_Def_Keybinds_2, 6,  key_nextlevel,     key_nextlevel2,     0,            0, KBS_GLOBAL),
-    KEYBIND_ENTRY(206, &ID_Def_Keybinds_2, 7,  key_demospeed,     key_demospeed2,     0,            0, KBS_GLOBAL),
-    KEYBIND_ENTRY(207, &ID_Def_Keybinds_2, 8,  key_flip_levels,   key_flip_levels2,   0,            0, KBS_GLOBAL),
-    KEYBIND_ENTRY(208, &ID_Def_Keybinds_2, 9,  key_widget_enable, key_widget_enable2, 0,            0, KBS_GLOBAL),
-    KEYBIND_ENTRY(209, &ID_Def_Keybinds_2, 11, key_spectator,     key_spectator2,     0,            0, KBS_GLOBAL),
-    KEYBIND_ENTRY(210, &ID_Def_Keybinds_2, 12, key_freeze,        key_freeze2,        0,            0, KBS_GLOBAL),
-    KEYBIND_ENTRY(211, &ID_Def_Keybinds_2, 13, key_notarget,      key_notarget2,      0,            0, KBS_GLOBAL),
-    KEYBIND_ENTRY(212, &ID_Def_Keybinds_2, 14, key_buddha,        key_buddha2,        0,            0, KBS_GLOBAL),
-    KEYBIND_ENTRY(213, &ID_Def_Keybinds_2, 15, key_shorttics,     key_shorttics2,     0,            0, KBS_GLOBAL),
-
-    // Page 3
-    KEYBIND_ENTRY(300, &ID_Def_Keybinds_3, 0,  key_speed_up,    key_speed_up2,    0,   0, KBS_GLOBAL),
-    KEYBIND_ENTRY(301, &ID_Def_Keybinds_3, 1,  key_speed_down,  key_speed_down2,  0,   0, KBS_GLOBAL),
-    KEYBIND_ENTRY(302, &ID_Def_Keybinds_3, 2,  key_speed_reset, key_speed_reset2, 0,   0, KBS_GLOBAL),
-    KEYBIND_ENTRY(303, &ID_Def_Keybinds_3, 3,  key_rewind,      key_rewind2,      0,   0, KBS_GLOBAL),
-    KEYBIND_ENTRY(304, &ID_Def_Keybinds_3, 5,  key_weapon1,     key_weapon1_2,    '1', 0, KBS_GLOBAL),
-    KEYBIND_ENTRY(305, &ID_Def_Keybinds_3, 6,  key_weapon2,     key_weapon2_2,    '2', 0, KBS_GLOBAL),
-    KEYBIND_ENTRY(306, &ID_Def_Keybinds_3, 7,  key_weapon3,     key_weapon3_2,    '3', 0, KBS_GLOBAL),
-    KEYBIND_ENTRY(307, &ID_Def_Keybinds_3, 8,  key_weapon4,     key_weapon4_2,    '4', 0, KBS_GLOBAL),
-    KEYBIND_ENTRY(308, &ID_Def_Keybinds_3, 9,  key_weapon5,     key_weapon5_2,    '5', 0, KBS_GLOBAL),
-    KEYBIND_ENTRY(309, &ID_Def_Keybinds_3, 10, key_weapon6,     key_weapon6_2,    '6', 0, KBS_GLOBAL),
-    KEYBIND_ENTRY(310, &ID_Def_Keybinds_3, 11, key_weapon7,     key_weapon7_2,    '7', 0, KBS_GLOBAL),
-    KEYBIND_ENTRY(311, &ID_Def_Keybinds_3, 12, key_weapon8,     key_weapon8_2,    '8', 0, KBS_GLOBAL),
-    KEYBIND_ENTRY(312, &ID_Def_Keybinds_3, 13, key_prevweapon,  key_prevweapon2,  0,   0, KBS_GLOBAL),
-    KEYBIND_ENTRY(313, &ID_Def_Keybinds_3, 14, key_nextweapon,  key_nextweapon2,  0,   0, KBS_GLOBAL),
-
-    // Page 4
-    KEYBIND_ENTRY(400, &ID_Def_Keybinds_4, 0,  key_map_toggle,    key_map_toggle2,    KEY_TAB,      0, KBS_GLOBAL),
-    KEYBIND_ENTRY(401, &ID_Def_Keybinds_4, 1,  key_map_mini,      key_map_mini2,      0,            0, KBS_GLOBAL),
-    KEYBIND_ENTRY(402, &ID_Def_Keybinds_4, 2,  key_map_zoomin,    key_map_zoomin2,    '=',  KEYP_PLUS, KBS_AUTOMAP_ONLY),
-    KEYBIND_ENTRY(403, &ID_Def_Keybinds_4, 3,  key_map_zoomout,   key_map_zoomout2,   '-', KEYP_MINUS, KBS_AUTOMAP_ONLY),
-    KEYBIND_ENTRY(404, &ID_Def_Keybinds_4, 4,  key_map_maxzoom,   key_map_maxzoom2,   '0',          0, KBS_AUTOMAP_ONLY),
-    KEYBIND_ENTRY(405, &ID_Def_Keybinds_4, 5,  key_map_follow,    key_map_follow2,    'f',          0, KBS_AUTOMAP_ONLY),
-    KEYBIND_ENTRY(406, &ID_Def_Keybinds_4, 6,  key_map_rotate,    key_map_rotate2,    'r',          0, KBS_AUTOMAP_ONLY),
-    KEYBIND_ENTRY(407, &ID_Def_Keybinds_4, 7,  key_map_overlay,   key_map_overlay2,   'o',          0, KBS_AUTOMAP_ONLY),
-    KEYBIND_ENTRY(408, &ID_Def_Keybinds_4, 8,  key_map_mousepan,  key_map_mousepan2,  0,            0, KBS_AUTOMAP_ONLY),
-    KEYBIND_ENTRY(409, &ID_Def_Keybinds_4, 9,  key_map_highlight, key_map_highlight2, 'h',          0, KBS_AUTOMAP_ONLY),
-    KEYBIND_ENTRY(410, &ID_Def_Keybinds_4, 10, key_map_grid,      key_map_grid2,      'g',          0, KBS_AUTOMAP_ONLY),
-    KEYBIND_ENTRY(411, &ID_Def_Keybinds_4, 11, key_map_mark,      key_map_mark2,      'm',          0, KBS_AUTOMAP_ONLY),
-    KEYBIND_ENTRY(412, &ID_Def_Keybinds_4, 12, key_map_clearmark, key_map_clearmark2, 'c',          0, KBS_AUTOMAP_ONLY),
-
-    // Page 5
-    KEYBIND_ENTRY(500, &ID_Def_Keybinds_5, 0,  key_menu_help,     key_menu_help2,     KEY_F1,  0, KBS_GLOBAL),
-    KEYBIND_ENTRY(501, &ID_Def_Keybinds_5, 1,  key_menu_save,     key_menu_save2,     KEY_F2,  0, KBS_GLOBAL),
-    KEYBIND_ENTRY(502, &ID_Def_Keybinds_5, 2,  key_menu_load,     key_menu_load2,     KEY_F3,  0, KBS_GLOBAL),
-    KEYBIND_ENTRY(503, &ID_Def_Keybinds_5, 3,  key_menu_volume,   key_menu_volume2,   KEY_F4,  0, KBS_GLOBAL),
-    KEYBIND_ENTRY(504, &ID_Def_Keybinds_5, 4,  key_menu_detail,   key_menu_detail2,   KEY_F5,  0, KBS_GLOBAL),
-    KEYBIND_ENTRY(505, &ID_Def_Keybinds_5, 5,  key_menu_qsave,    key_menu_qsave2,    KEY_F6,  0, KBS_GLOBAL),
-    KEYBIND_ENTRY(506, &ID_Def_Keybinds_5, 6,  key_menu_endgame,  key_menu_endgame2,  KEY_F7,  0, KBS_GLOBAL),
-    KEYBIND_ENTRY(507, &ID_Def_Keybinds_5, 7,  key_menu_messages, key_menu_messages2, KEY_F8,  0, KBS_GLOBAL),
-    KEYBIND_ENTRY(508, &ID_Def_Keybinds_5, 8,  key_menu_qload,    key_menu_qload2,    KEY_F9,  0, KBS_GLOBAL),
-    KEYBIND_ENTRY(509, &ID_Def_Keybinds_5, 9,  key_menu_quit,     key_menu_quit2,     KEY_F10, 0, KBS_GLOBAL),
-    KEYBIND_ENTRY(510, &ID_Def_Keybinds_5, 10, key_menu_gammad,   key_menu_gammad2,   0,       0, KBS_GLOBAL),
-    KEYBIND_ENTRY(511, &ID_Def_Keybinds_5, 11, key_menu_gamma,    key_menu_gamma2,    KEY_F11, 0, KBS_GLOBAL),
-    KEYBIND_ENTRY(512, &ID_Def_Keybinds_5, 12, key_spy,           key_spy2,           KEY_F12, 0, KBS_GLOBAL),
-
-    // Page 6
-    KEYBIND_ENTRY(600, &ID_Def_Keybinds_6, 0,  key_pause,              key_pause2,              KEY_PAUSE,  0, KBS_GLOBAL),
-    KEYBIND_ENTRY(601, &ID_Def_Keybinds_6, 1,  key_menu_screenshot,    key_menu_screenshot2,    KEY_PRTSCR, 0, KBS_GLOBAL),
-    KEYBIND_ENTRY(602, &ID_Def_Keybinds_6, 2,  key_menu_cleanshot,     key_menu_cleanshot2,     0,          0, KBS_GLOBAL),
-    KEYBIND_ENTRY(603, &ID_Def_Keybinds_6, 3,  key_message_refresh,    key_message_refresh2,    KEY_ENTER,  0, KBS_GLOBAL),
-    KEYBIND_ENTRY(604, &ID_Def_Keybinds_6, 4,  key_demo_quit,          key_demo_quit2,          'q',        0, KBS_GLOBAL),
-    KEYBIND_ENTRY(605, &ID_Def_Keybinds_6, 5,  key_switch_ost,         key_switch_ost2,         0,          0, KBS_GLOBAL),
-    KEYBIND_ENTRY(606, &ID_Def_Keybinds_6, 7,  key_multi_msg,          key_multi_msg2,          't',        0, KBS_GLOBAL),
-    KEYBIND_ENTRY(607, &ID_Def_Keybinds_6, 8,  key_multi_msgplayer[0], key_multi_msgplayer2[0], 'g',        0, KBS_SENDTO_ONLY),
-    KEYBIND_ENTRY(608, &ID_Def_Keybinds_6, 9,  key_multi_msgplayer[1], key_multi_msgplayer2[1], 'i',        0, KBS_SENDTO_ONLY),
-    KEYBIND_ENTRY(609, &ID_Def_Keybinds_6, 10, key_multi_msgplayer[2], key_multi_msgplayer2[2], 'b',        0, KBS_SENDTO_ONLY),
-    KEYBIND_ENTRY(610, &ID_Def_Keybinds_6, 11, key_multi_msgplayer[3], key_multi_msgplayer2[3], 'r',        0, KBS_SENDTO_ONLY),
-};
-
-#undef KEYBIND_ENTRY
-
-// -----------------------------------------------------------------------------
-// M_KeybindScopeAllowsCheck
-//  Automap binds clash only with each other, the rest share one space.
-//  The action being bound is looked up in the table, not in currentMenu.
-// -----------------------------------------------------------------------------
-
-static boolean M_KeybindScopeAllowsCheck (const KeyBindEntry_t *const entry)
-{
-    keybind_scope_t binding = KBS_GLOBAL;
-
-    for (size_t i = 0; i < sizeof(keybinds) / sizeof(keybinds[0]); i++)
-    {
-        if (keybinds[i].bindnum == keyToBind)
-        {
-            binding = keybinds[i].scope;
-            break;
-        }
-    }
-
-    return (binding == KBS_AUTOMAP_ONLY) == (entry->scope == KBS_AUTOMAP_ONLY);
-}
-
-// -----------------------------------------------------------------------------
-// M_StartBind
-//  Indicate that key binding is started (KbdIsBinding), and
-//  pass internal number (keyToBind) for binding a new key.
-// -----------------------------------------------------------------------------
-
-static void M_StartBind (int keynum)
-{
-    KbdIsBinding = true;
-    keyToBind = keynum;
-}
-
-// -----------------------------------------------------------------------------
-// M_CheckBind
-//  Check if pressed key is already binded, clear previous bind if found.
-//  The unbind scope is controlled by keybind metadata table.
-// -----------------------------------------------------------------------------
-
-static void M_CheckBind (int key)
-{
-    for (size_t i = 0; i < sizeof(keybinds) / sizeof(keybinds[0]); i++)
-    {
-        if (!M_KeybindScopeAllowsCheck(&keybinds[i]))
-        {
-            continue;
-        }
-
-        if (*keybinds[i].slot1 == key)
-        {
-            *keybinds[i].slot1 = 0;
-        }
-        if (*keybinds[i].slot2 == key)
-        {
-            *keybinds[i].slot2 = 0;
-        }
-    }
-}
-
-// -----------------------------------------------------------------------------
-// M_DoBind
-//  By catching internal bind number (keynum), do actual binding
-//  of pressed key (key) to real keybind.
-// -----------------------------------------------------------------------------
-
-static void M_DoBind (int keynum, int key)
-{
-    for (size_t i = 0; i < sizeof(keybinds) / sizeof(keybinds[0]); i++)
-    {
-        if (keybinds[i].bindnum == keynum)
-        {
-            M_DoBindAction(keybinds[i].slot1, keybinds[i].slot2, key, keyboard);
-            return;
-        }
-    }
-}
-
-// -----------------------------------------------------------------------------
-// M_ClearBind
-//  Clear key bind on the line where cursor is placed (itemOn).
-// -----------------------------------------------------------------------------
-
-static void M_ClearBind (int item_On)
-{
-    for (size_t i = 0; i < sizeof(keybinds) / sizeof(keybinds[0]); i++)
-    {
-        if (keybinds[i].menu == currentMenu && keybinds[i].item == item_On)
-        {
-            *keybinds[i].slot1 = 0;
-            *keybinds[i].slot2 = 0;
-            return;
-        }
-    }
-}
-
-// -----------------------------------------------------------------------------
-// M_ResetBinds
-//  Reset all keyboard binding to it's defaults.
-// -----------------------------------------------------------------------------
-
-static void M_ResetBinds (void)
-{
-    for (size_t i = 0; i < sizeof(keybinds) / sizeof(keybinds[0]); i++)
-    {
-        *keybinds[i].slot1 = keybinds[i].default1;
-        *keybinds[i].slot2 = keybinds[i].default2;
-    }
-}
-
-// -----------------------------------------------------------------------------
-// M_DrawBindKey
-//  Do double keyboard bind drawing.
-// -----------------------------------------------------------------------------
-
-static void M_DrawBindKey (int itemNum, int yPos, int key1, int key2)
-{
-    const boolean empty = (key1 == 0 && key2 == 0);
-    char *text = M_NameBind(itemNum, key1, key2, keyboard);
-
-    M_WriteTextGlow(M_ItemRightAlign(text), yPos, text,
-        itemOn == itemNum && KbdIsBinding ? cr[CR_YELLOW] : (empty ? cr[CR_RED] : cr[CR_GREEN]),
-        itemOn == itemNum && KbdIsBinding ? cr[CR_YELLOW_BRIGHT] : (empty ? cr[CR_RED_BRIGHT] : cr[CR_GREEN_BRIGHT]),
-        LINE_ALPHA(itemNum));
-}
-
-
-// =============================================================================
-//
-//                            Mouse binding routines
-//
-// =============================================================================
-
-typedef struct
-{
-    int bindnum;
-    int item;
-    int *slot1;
-    int *slot2;
-    int default1;
-    int default2;
-} MouseBindEntry_t;
-
-#define MOUSEBIND_ENTRY(bindnum, item_idx, btn1, btn2, def1, def2) \
-    { bindnum, item_idx, &(btn1), &(btn2), def1, def2 }
-
-static const MouseBindEntry_t mousebinds[] =
-{
-    MOUSEBIND_ENTRY(1000, 0, mousebfire,        mousebfire2,        0,  -1),
-    MOUSEBIND_ENTRY(1001, 1, mousebforward,     mousebforward2,     2,  -1),
-    MOUSEBIND_ENTRY(1002, 2, mousebbackward,    mousebbackward2,   -1,  -1),
-    MOUSEBIND_ENTRY(1003, 3, mousebuse,         mousebuse2,        -1,  -1),
-    MOUSEBIND_ENTRY(1004, 4, mousebspeed,       mousebspeed2,      -1,  -1),
-    MOUSEBIND_ENTRY(1005, 5, mousebstrafe,      mousebstrafe2,      1,  -1),
-    MOUSEBIND_ENTRY(1006, 6, mousebstrafeleft,  mousebstrafeleft2, -1,  -1),
-    MOUSEBIND_ENTRY(1007, 7, mousebstraferight, mousebstraferight2,-1,  -1),
-    MOUSEBIND_ENTRY(1008, 8, mousebprevweapon,  mousebprevweapon2,  4,  -1),
-    MOUSEBIND_ENTRY(1009, 9, mousebnextweapon,  mousebnextweapon2,  3,  -1),
-};
-
-#undef MOUSEBIND_ENTRY
-
-
-// -----------------------------------------------------------------------------
-// M_StartMouseBind
-//  Indicate that mouse button binding is started (MouseIsBinding),
-//  and pass internal number (btnToBind) for binding a new button.
-// -----------------------------------------------------------------------------
-
-static void M_StartMouseBind (int btn)
-{
-    MouseIsBinding = true;
-    btnToBind = btn;
-}
-
-// -----------------------------------------------------------------------------
-// M_CheckMouseBind
-//  Check if pressed button is already binded, clear previous bind if found.
-// -----------------------------------------------------------------------------
-
-static void M_CheckMouseBind (int btn)
-{
-    for (size_t i = 0; i < sizeof(mousebinds) / sizeof(mousebinds[0]); i++)
-    {
-        if (*mousebinds[i].slot1 == btn)
-        {
-            *mousebinds[i].slot1 = -1;
-        }
-        if (*mousebinds[i].slot2 == btn)
-        {
-            *mousebinds[i].slot2 = -1;
-        }
-    }
-}
-
-// -----------------------------------------------------------------------------
-// M_DoMouseBind
-//  By catching internal bind number (btnnum), do actual binding
-//  of pressed button (btn) to real mouse bind.
-// -----------------------------------------------------------------------------
-
-static void M_DoMouseBind (int btnnum, int btn)
-{
-    for (size_t i = 0; i < sizeof(mousebinds) / sizeof(mousebinds[0]); i++)
-    {
-        if (mousebinds[i].bindnum == btnnum)
-        {
-            M_DoBindAction(mousebinds[i].slot1, mousebinds[i].slot2, btn, mouse);
-            return;
-        }
-    }
-}
-
-// -----------------------------------------------------------------------------
-// M_ClearMouseBind
-//  Clear mouse bind on the line where cursor is placed (itemOn).
-// -----------------------------------------------------------------------------
-
-static void M_ClearMouseBind (int item_On)
-{
-    for (size_t i = 0; i < sizeof(mousebinds) / sizeof(mousebinds[0]); i++)
-    {
-        if (mousebinds[i].item == item_On)
-        {
-            *mousebinds[i].slot1 = -1;
-            *mousebinds[i].slot2 = -1;
-            return;
-        }
-    }
-}
-
-// -----------------------------------------------------------------------------
-// M_DrawBindButton
-//  Do mouse button bind drawing.
-// -----------------------------------------------------------------------------
-
-static void M_DrawBindButton (int itemNum, int yPos, int btn1, int btn2)
-{
-    const boolean empty = (btn1 == -1 && btn2 == -1);
-    char *text = M_NameBind(itemNum, btn1, btn2, mouse);
-
-    M_WriteTextGlow(M_ItemRightAlign(text), yPos, text,
-        itemOn == itemNum && MouseIsBinding ? cr[CR_YELLOW] : (empty ? cr[CR_RED] : cr[CR_GREEN]),
-        itemOn == itemNum && MouseIsBinding ? cr[CR_YELLOW_BRIGHT] : (empty ? cr[CR_RED_BRIGHT] : cr[CR_GREEN_BRIGHT]),
-        LINE_ALPHA(itemNum));
-}
-
-// -----------------------------------------------------------------------------
-// M_ResetBinds
-//  Reset all mouse binding to it's defaults.
-// -----------------------------------------------------------------------------
-
-static void M_ResetMouseBinds (void)
-{
-    for (size_t i = 0; i < sizeof(mousebinds) / sizeof(mousebinds[0]); i++)
-    {
-        *mousebinds[i].slot1 = mousebinds[i].default1;
-        *mousebinds[i].slot2 = mousebinds[i].default2;
-    }
-}
-
-
-// =============================================================================
-//
-//                            Gamepad binding routines
-//
-// =============================================================================
-
-typedef struct
-{
-    int bindnum;
-    int item;
-    int *slot;
-    int default_value;
-} GamepadBindEntry_t;
-
-#define GAMEPADBIND_ENTRY(bindnum, item_idx, slot_ref, def) \
-    { bindnum, item_idx, &(slot_ref), def }
-
-static const GamepadBindEntry_t gamepadbinds[] =
-{
-    GAMEPADBIND_ENTRY(2000, 2,  joybfire,        0),
-    GAMEPADBIND_ENTRY(2001, 3,  joybstrafe,      1),
-    GAMEPADBIND_ENTRY(2002, 4,  joybuse,         2),
-    GAMEPADBIND_ENTRY(2003, 5,  joybspeed,      -1),
-    GAMEPADBIND_ENTRY(2004, 6,  joybstrafeleft, -1),
-    GAMEPADBIND_ENTRY(2005, 7,  joybstraferight,-1),
-    GAMEPADBIND_ENTRY(2006, 8,  joybprevweapon,  9),
-    GAMEPADBIND_ENTRY(2007, 9,  joybnextweapon, 10),
-    GAMEPADBIND_ENTRY(2008, 10, joybmenu,        6),
-    GAMEPADBIND_ENTRY(2009, 11, joybautomap,     3),
-};
-
-#undef GAMEPADBIND_ENTRY
-
-// -----------------------------------------------------------------------------
-// M_StartGamepadBind
-//  Indicate that gamepad button binding is started (GamepadIsBinding),
-//  and pass internal number (joyToBind) for binding a new gamepad button.
-// -----------------------------------------------------------------------------
-
-static void M_StartGamepadBind (int btn)
-{
-    if (gamepad_enable && I_HasController())
-    {
-        GamepadIsBinding = true;
-        joyToBind = btn;
-    }
-}
-
-// -----------------------------------------------------------------------------
-// M_CheckGamepadBind
-//  Check if pressed button is already binded, clear previous bind if found.
-// -----------------------------------------------------------------------------
-
-static void M_CheckGamepadBind (int btn)
-{
-    for (size_t i = 0; i < sizeof(gamepadbinds) / sizeof(gamepadbinds[0]); i++)
-    {
-        if (*gamepadbinds[i].slot == btn)
-        {
-            *gamepadbinds[i].slot = -1;
-        }
-    }
-}
-
-// -----------------------------------------------------------------------------
-// M_DoGamepadBind
-//  By catching internal bind number (btnnum), do actual binding
-//  of pressed gamepad button (btn) to real gamepad bind.
-// -----------------------------------------------------------------------------
-
-static void M_DoGamepadBind (int btnnum, int btn)
-{
-    for (size_t i = 0; i < sizeof(gamepadbinds) / sizeof(gamepadbinds[0]); i++)
-    {
-        if (gamepadbinds[i].bindnum == btnnum)
-        {
-            if (*gamepadbinds[i].slot == btn)
-            {
-                *gamepadbinds[i].slot = -1;
-            }
-            else
-            {
-                M_CheckGamepadBind(btn);
-                *gamepadbinds[i].slot = btn;
-            }
-            return;
-        }
-    }
-}
-
-// -----------------------------------------------------------------------------
-// M_ClearGamepadBind
-//  Clear gamepad bind on the line where cursor is placed (itemOn).
-// -----------------------------------------------------------------------------
-
-static void M_ClearGamepadBind (int item_On)
-{
-    if (gamepad_enable && I_HasController())
-    {
-        for (size_t i = 0; i < sizeof(gamepadbinds) / sizeof(gamepadbinds[0]); i++)
-        {
-            if (gamepadbinds[i].item == item_On)
-            {
-                *gamepadbinds[i].slot = -1;
-                return;
-            }
-        }
-    }
-}
-
-// -----------------------------------------------------------------------------
-// M_DrawBindGamepad
-//  Draw single gamepad button bind.
-// -----------------------------------------------------------------------------
-
-static void M_DrawBindGamepad (int itemNum, int yPos, int btn)
-{
-    const boolean empty = (btn == -1);
-    char *text = M_NameBind(itemNum, btn, -1, gamepad);
-
-    M_WriteTextGlow(M_ItemRightAlign(text), yPos, text,
-        itemOn == itemNum && GamepadIsBinding ? cr[CR_YELLOW] : (empty ? cr[CR_RED] : cr[CR_GREEN]),
-        itemOn == itemNum && GamepadIsBinding ? cr[CR_YELLOW_BRIGHT] : (empty ? cr[CR_RED_BRIGHT] : cr[CR_GREEN_BRIGHT]),
-        LINE_ALPHA(itemNum));
-}
-
-// -----------------------------------------------------------------------------
-// M_ResetGamepadBinds
-//  Reset all gamepad bindings to defaults.
-// -----------------------------------------------------------------------------
-
-static void M_ResetGamepadBinds (void)
-{
-    for (size_t i = 0; i < sizeof(gamepadbinds) / sizeof(gamepadbinds[0]); i++)
-    {
-        *gamepadbinds[i].slot = gamepadbinds[i].default_value;
-    }
-
-    // [PN] Reset advanced gamepad settings shown on pages 2/3 and 3/3.
-    use_analog = 1;
-    joystick_turn_sensitivity = 10;
-    joystick_move_sensitivity = 10;
-    joystick_look_sensitivity = 10;
-
-    joystick_x_axis = 2;
-    joystick_y_axis = 1;
-    joystick_strafe_axis = 0;
-    joystick_look_axis = 3;
-
-    joystick_x_invert = 0;
-    joystick_y_invert = 0;
-    joystick_strafe_invert = 0;
-    joystick_look_invert = 0;
-
-    joystick_x_dead_zone = 33;
-    joystick_y_dead_zone = 33;
-    joystick_strafe_dead_zone = 33;
-    joystick_look_dead_zone = 33;
 }

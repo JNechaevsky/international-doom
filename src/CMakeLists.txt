@@ -215,6 +215,8 @@ else()
     add_executable("${PROGRAM_PREFIX}netgame" ${NETGAME_FILES} ${COMMON_SOURCE_FILES})
 endif()
 
+target_compile_definitions("${PROGRAM_PREFIX}netgame" PRIVATE INTER_NETGAME)
+
 target_include_directories("${PROGRAM_PREFIX}netgame"
                            PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/../")
 target_link_libraries("${PROGRAM_PREFIX}netgame" SDL2::SDL2main SDL2::SDL2 netgame textscreen netlib)

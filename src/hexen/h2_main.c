@@ -64,15 +64,6 @@
 // MACROS ------------------------------------------------------------------
 
 #define MAXWADFILES 20
-#define CT_KEY_BLUE         'b'
-#define CT_KEY_RED          'r'
-#define CT_KEY_YELLOW       'y'
-#define CT_KEY_GREEN        'g'
-#define CT_KEY_PLAYER5      'j'     // Jade
-#define CT_KEY_PLAYER6      'w'     // White
-#define CT_KEY_PLAYER7      'h'     // Hazel
-#define CT_KEY_PLAYER8      'p'     // Purple
-#define CT_KEY_ALL          't'
 
 // EXTERNAL FUNCTION PROTOTYPES --------------------------------------------
 
@@ -163,23 +154,10 @@ static void D_BindVariables(void)
     I_BindSoundVariables();
 
     M_BindControls();
-    M_BindHereticControls();
-    M_BindHexenControls();
-    M_BindChatControls(MAXPLAYERS);
-
-    key_multi_msgplayer[0] = CT_KEY_BLUE;
-    key_multi_msgplayer[1] = CT_KEY_RED;
-    key_multi_msgplayer[2] = CT_KEY_YELLOW;
-    key_multi_msgplayer[3] = CT_KEY_GREEN;
-    key_multi_msgplayer[4] = CT_KEY_PLAYER5;
-    key_multi_msgplayer[5] = CT_KEY_PLAYER6;
-    key_multi_msgplayer[6] = CT_KEY_PLAYER7;
-    key_multi_msgplayer[7] = CT_KEY_PLAYER8;
 
     NET_BindVariables();
 
     // [JN] Game-dependent variables:
-    M_BindIntVariableKeybind("key_message_refresh", &key_message_refresh_hr, "key_message_refresh2", &key_message_refresh_hr2);
     M_BindIntVariable("sfx_volume",             &snd_MaxVolume);
     M_BindIntVariable("music_volume",           &snd_MusicVolume);
 
@@ -1015,6 +993,8 @@ void H2_ProcessEvents(void)
         {
             break;
         }
+
+        I_Input_TrackEvent(ev);
 
         if (F_Responder(ev))
         {

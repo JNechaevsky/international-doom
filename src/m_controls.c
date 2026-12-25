@@ -17,9 +17,13 @@
 //
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
 
 #include "doomtype.h"
 #include "doomkeys.h"
+#include "i_joystick.h"
 #include "m_config.h"
 #include "m_controls.h"
 #include "m_misc.h"
@@ -31,530 +35,812 @@
 #include <windows.h>  // [JN] RegisterHotKey
 #endif
 
-
 //
-// Keyboard controls
-//
-
-// Movement
-
-int key_up          = 'w';            int key_up2          = 0;
-int key_down        = 's';            int key_down2        = 0;
-int key_right       = KEY_RIGHTARROW; int key_right2       = 0;
-int key_left        = KEY_LEFTARROW;  int key_left2        = 0;
-int key_strafeleft  = 'a';            int key_strafeleft2  = 0;
-int key_straferight = 'd';            int key_straferight2 = 0;
-int key_speed       = KEY_RSHIFT;     int key_speed2       = 0;
-int key_strafe      = KEY_RALT;       int key_strafe2      = 0;
-int key_jump        = '/';            int key_jump2        = 0; // Hexen
-int key_180turn     = 0;              int key_180turn2     = 0; // [crispy]
-
-// Action
-
-int key_fire = KEY_RCTRL; int key_fire2 = 0;
-int key_use  = ' ';       int key_use2  = 0;
-
-// View
-
-int key_lookup     = KEY_PGDN; int key_lookup2     = 0;
-int key_lookdown   = KEY_DEL;  int key_lookdown2   = 0;
-int key_lookcenter = KEY_END;  int key_lookcenter2 = 0;
-
-// Flying
-
-int key_flyup     = KEY_PGUP; int key_flyup2     = 0;
-int key_flydown   = KEY_INS;  int key_flydown2   = 0;
-int key_flycenter = KEY_HOME; int key_flycenter2 = 0;
-
-// Inventory
-
-int key_invleft     = '[';       int key_invleft2     = 0;
-int key_invright    = ']';       int key_invright2    = 0;
-int key_useartifact = KEY_ENTER; int key_useartifact2 = 0;
-
-// Advanced movement
-
-int always_run     = 1;
-int key_autorun    = KEY_CAPSLOCK; int key_autorun2    = 0; // [crispy]
-int key_mouse_look = 0;            int key_mouse_look2 = 0; // [crispy]
-int key_novert     = 0;            int key_novert2     = 0;
-
-// Special keys
-
-int key_prevlevel     = 0; int key_prevlevel2     = 0; // [PN]
-int key_reloadlevel   = 0; int key_reloadlevel2   = 0; // [crispy]
-int key_nextlevel     = 0; int key_nextlevel2     = 0; // [crispy]
-int key_demospeed     = 0; int key_demospeed2     = 0; // [crispy]
-int key_flip_levels   = 0; int key_flip_levels2   = 0; // [crispy]
-int key_widget_enable = 0; int key_widget_enable2 = 0;
-
-// Special modes
-
-int key_spectator   = 0; int key_spectator2   = 0;
-int key_freeze      = 0; int key_freeze2      = 0;
-int key_notarget    = 0; int key_notarget2    = 0;
-int key_buddha      = 0; int key_buddha2      = 0;
-int key_shorttics   = 0; int key_shorttics2   = 0;
-int key_speed_up    = 0; int key_speed_up2    = 0; // [PN]
-int key_speed_down  = 0; int key_speed_down2  = 0; // [PN]
-int key_speed_reset = 0; int key_speed_reset2 = 0; // [PN]
-int key_rewind      = 0; int key_rewind2      = 0; // [PN]
-
-// Weapons
-
-int key_weapon1    = '1'; int key_weapon1_2   = 0;
-int key_weapon2    = '2'; int key_weapon2_2   = 0;
-int key_weapon3    = '3'; int key_weapon3_2   = 0;
-int key_weapon4    = '4'; int key_weapon4_2   = 0;
-int key_weapon5    = '5'; int key_weapon5_2   = 0;
-int key_weapon6    = '6'; int key_weapon6_2   = 0;
-int key_weapon7    = '7'; int key_weapon7_2   = 0;
-int key_weapon8    = '8'; int key_weapon8_2   = 0;
-int key_prevweapon = 0;   int key_prevweapon2 = 0;
-int key_nextweapon = 0;   int key_nextweapon2 = 0;
-
-// Artifacts
-
-int key_arti_quartz          = 0;    int key_arti_quartz2          = 0;
-int key_arti_urn             = 0;    int key_arti_urn2             = 0;
-int key_arti_bomb            = 0;    int key_arti_bomb2            = 0;
-int key_arti_tome            = 127;  int key_arti_tome2            = 0;
-int key_arti_ring            = 0;    int key_arti_ring2            = 0;
-int key_arti_chaosdevice     = 0;    int key_arti_chaosdevice2     = 0;
-int key_arti_shadowsphere    = 0;    int key_arti_shadowsphere2    = 0;
-int key_arti_wings           = 0;    int key_arti_wings2           = 0;
-int key_arti_torch           = 0;    int key_arti_torch2           = 0;
-int key_arti_morph           = 0;    int key_arti_morph2           = 0;
-int key_arti_health          = '\\'; int key_arti_health2          = 0;
-int key_arti_poisonbag       = '0';  int key_arti_poisonbag2       = 0;
-int key_arti_blastradius     = '9';  int key_arti_blastradius2     = 0;
-int key_arti_teleport        = '8';  int key_arti_teleport2        = 0;
-int key_arti_teleportother   = '7';  int key_arti_teleportother2   = 0;
-int key_arti_egg             = '6';  int key_arti_egg2             = 0;
-int key_arti_invulnerability = '5';  int key_arti_invulnerability2 = 0;
-int key_arti_servant         = 0;    int key_arti_servant2         = 0;    
-int key_arti_bracers         = 0;    int key_arti_bracers2         = 0;    
-int key_arti_boots           = 0;    int key_arti_boots2           = 0;    
-int key_arti_krater          = 0;    int key_arti_krater2          = 0;    
-int key_arti_incant          = 0;    int key_arti_incant2          = 0;
-int key_arti_all             = KEY_BACKSPACE; int key_arti_all2    = 0;
-
-// Automap
-
-int key_map_toggle    = KEY_TAB; int key_map_toggle2    = 0;
-int key_map_mini      = 0;       int key_map_mini2      = 0;
-int key_map_zoomin    = '=';     int key_map_zoomin2    = KEYP_PLUS;
-int key_map_zoomout   = '-';     int key_map_zoomout2   = KEYP_MINUS;
-int key_map_maxzoom   = '0';     int key_map_maxzoom2   = 0;
-int key_map_follow    = 'f';     int key_map_follow2    = 0;
-int key_map_rotate    = 'r';     int key_map_rotate2    = 0;
-int key_map_overlay   = 'o';     int key_map_overlay2   = 0;
-int key_map_mousepan  = 0;       int key_map_mousepan2  = 0;
-int key_map_highlight = 'h';     int key_map_highlight2 = 0;
-int key_map_grid      = 'g';     int key_map_grid2      = 0;
-int key_map_mark      = 'm';     int key_map_mark2      = 0;
-int key_map_clearmark = 'c';     int key_map_clearmark2 = 0;
-int key_map_north     = KEY_UPARROW;
-int key_map_south     = KEY_DOWNARROW;
-int key_map_east      = KEY_RIGHTARROW;
-int key_map_west      = KEY_LEFTARROW;
-
-// Function keys
-
-int key_menu_help     = KEY_F1;  int key_menu_help2     = 0;
-int key_menu_save     = KEY_F2;  int key_menu_save2     = 0;
-int key_menu_load     = KEY_F3;  int key_menu_load2     = 0;
-int key_menu_volume   = KEY_F4;  int key_menu_volume2   = 0;
-int key_menu_detail   = KEY_F5;  int key_menu_detail2   = 0;
-int key_menu_qsave    = KEY_F6;  int key_menu_qsave2    = 0;
-int key_menu_endgame  = KEY_F7;  int key_menu_endgame2  = 0;
-int key_menu_messages = KEY_F8;  int key_menu_messages2 = 0;
-int key_menu_qload    = KEY_F9;  int key_menu_qload2    = 0;
-int key_menu_quit     = KEY_F10; int key_menu_quit2     = 0;
-int key_menu_gammad   = 0;       int key_menu_gammad2   = 0;
-int key_menu_gamma    = KEY_F11; int key_menu_gamma2    = 0;
-int key_spy           = KEY_F12; int key_spy2           = 0;
-
-// Shortcut keys
-
-int key_pause              = KEY_PAUSE;  int key_pause2              = 0;
-int key_menu_screenshot    = KEY_PRTSCR; int key_menu_screenshot2    = 0;
-int key_menu_cleanshot     = 0;          int key_menu_cleanshot2     = 0;
-int key_message_refresh    = KEY_ENTER;  int key_message_refresh2    = 0;
-int key_message_refresh_hr = 0;          int key_message_refresh_hr2 = 0; // [JN] Heretic using ENTER for afrtifacts activation.
-int key_demo_quit          = 'q';        int key_demo_quit2          = 0;
-int key_switch_ost         = 0;          int key_switch_ost2         = 0;
-
-// Multiplayer
-
-int key_multi_msg = 't';    int key_multi_msg2 = 0;
-int key_multi_msgplayer[8]; int key_multi_msgplayer2[8];
-
-// Special menu keys, not available for rebinding
-
-int key_menu_activate  = KEY_ESCAPE;
-int key_menu_up        = KEY_UPARROW;
-int key_menu_down      = KEY_DOWNARROW;
-int key_menu_left      = KEY_LEFTARROW;
-int key_menu_right     = KEY_RIGHTARROW;
-int key_menu_back      = KEY_BACKSPACE;
-int key_menu_forward   = KEY_ENTER;
-int key_menu_confirm   = 'y';
-int key_menu_abort     = 'n';
-int key_menu_incscreen = KEY_EQUALS;
-int key_menu_decscreen = KEY_MINUS;
-int key_menu_del       = KEY_DEL; // [crispy]
-
-//
-// Mouse controls
+// Fixed special keys.
 //
 
-int mousebfire        = 0;  int mousebfire2        = -1;
-int mousebforward     = 2;  int mousebforward2     = -1;
-int mousebbackward    = -1; int mousebbackward2    = -1;
-int mousebuse         = -1; int mousebuse2         = -1;
-int mousebspeed       = -1; int mousebspeed2       = -1;
-int mousebstrafe      = 1;  int mousebstrafe2      = -1;
-int mousebstrafeleft  = -1; int mousebstrafeleft2  = -1;
-int mousebstraferight = -1; int mousebstraferight2 = -1;
-int mousebprevweapon  = 4;  int mousebprevweapon2  = -1;
-int mousebnextweapon  = 3;  int mousebnextweapon2  = -1;
+const int key_menu_activate  = KEY_ESCAPE;
+const int key_menu_up        = KEY_UPARROW;
+const int key_menu_down      = KEY_DOWNARROW;
+const int key_menu_left      = KEY_LEFTARROW;
+const int key_menu_right     = KEY_RIGHTARROW;
+const int key_menu_back      = KEY_BACKSPACE;
+const int key_menu_forward   = KEY_ENTER;
+const int key_menu_confirm   = 'y';
+const int key_menu_abort     = 'n';
+const int key_menu_incscreen = KEY_EQUALS;
+const int key_menu_decscreen = KEY_MINUS;
+const int key_menu_del       = KEY_DEL;
 
-// Heretic & Hexen: Inventory
-int mousebinvleft     = -1; int mousebinvleft2     = -1;
-int mousebinvright    = -1; int mousebinvright2    = -1;
-int mousebuseartifact = -1; int mousebuseartifact2 = -1;
-
-int mouseb_arti_quartz = -1;       int mouseb_arti_quartz2 = -1;
-int mouseb_arti_urn = -1;          int mouseb_arti_urn2 = -1;
-int mouseb_arti_bomb = -1;         int mouseb_arti_bomb2 = -1;
-int mouseb_arti_tome = -1;         int mouseb_arti_tome2 = -1;
-int mouseb_arti_ring = -1;         int mouseb_arti_ring2 = -1;
-int mouseb_arti_chaosdevice = -1;  int mouseb_arti_chaosdevice2 = -1;
-int mouseb_arti_shadowsphere = -1; int mouseb_arti_shadowsphere2 = -1;
-int mouseb_arti_wings = -1;        int mouseb_arti_wings2 = -1;
-int mouseb_arti_torch = -1;        int mouseb_arti_torch2 = -1;
-int mouseb_arti_morph = -1;        int mouseb_arti_morph2 = -1;
-
-int mouseb_arti_health          = -1; int mouseb_arti_health2          = -1;
-int mouseb_arti_poisonbag       = -1; int mouseb_arti_poisonbag2       = -1;
-int mouseb_arti_blastradius     = -1; int mouseb_arti_blastradius2     = -1;
-int mouseb_arti_teleport        = -1; int mouseb_arti_teleport2        = -1;
-int mouseb_arti_teleportother   = -1; int mouseb_arti_teleportother2   = -1;
-int mouseb_arti_egg             = -1; int mouseb_arti_egg2             = -1;
-int mouseb_arti_invulnerability = -1; int mouseb_arti_invulnerability2 = -1;
-int mouseb_arti_servant         = -1; int mouseb_arti_servant2         = -1;
-int mouseb_arti_bracers         = -1; int mouseb_arti_bracers2         = -1;
-int mouseb_arti_boots           = -1; int mouseb_arti_boots2           = -1;
-int mouseb_arti_krater          = -1; int mouseb_arti_krater2          = -1;
-int mouseb_arti_incant          = -1; int mouseb_arti_incant2          = -1;
-int mouseb_arti_all             = -1; int mouseb_arti_all2             = -1;
-
-// Hexen: Jump
-int mousebjump        = -1; int mousebjump2        = -1;
-
-// Control whether if a mouse button is double clicked,
-// it acts like "use" has been pressed.
-
-int mouse_dclick_use = 1;
+const int key_map_north      = KEY_UPARROW;
+const int key_map_south      = KEY_DOWNARROW;
+const int key_map_east       = KEY_RIGHTARROW;
+const int key_map_west       = KEY_LEFTARROW;
 
 //
-// Joystick controls
+// Settings.
 //
 
-int joybfire = 0;
-int joybstrafe = 1;
-int joybuse = 2;
-int joybspeed = -1;
-int joybjump = 8;
-int joybstrafeleft = -1;
-int joybstraferight = -1;
-int joybprevweapon = 9;
-int joybnextweapon = 10;
-int joybmenu = 6;
-int joybautomap = 3;
-int joybuseartifact = -1;
-int joybinvleft = -1;
-int joybinvright = -1;
-int joybflyup = -1;
-int joybflydown = -1;
-int joybflycenter = -1;
+int always_run        = 1;
+int mouse_dclick_use  = 1;
+int ctrl_noartiskip   = 0;
+
 
 //
-// Allow artifacts to be used when the run key is held down.
+// Unified action bindings.
 //
 
-int ctrl_noartiskip = 0;
+typedef struct
+{
+    int key;
+    const char *name;
+} input_key_name_t;
+
+static const input_key_name_t input_key_names[] = KEY_NAMES_ARRAY;
+static const input_key_name_t input_key_names_raven[] = KEY_NAMES_ARRAY_RAVEN;
+
+#ifdef INTER_NETGAME
+// [PN] The standalone netgame launcher links the config and controls modules,
+// but has no game action table.  Keep the shared module self-contained there:
+// an empty action list and inert physical-state probes.
+const input_action_t input_actions[] =
+{
+    { 0, NULL, NULL, 0, INPUT_GROUP_GLOBAL, { { INPUT_TYPE_NONE, 0 } } }
+};
+const int input_action_count = 0;
+
+boolean G_KeyHeld(int key)
+{
+    (void) key;
+    return false;
+}
+
+boolean G_MouseHeld(int button)
+{
+    (void) button;
+    return false;
+}
+
+boolean G_JoyHeld(int button)
+{
+    (void) button;
+    return false;
+}
+#endif
+
+static input_bind_t input_bindings[INPUT_MAX_ACTIONS][INPUT_MAX_BINDS];
+static int input_num_binds[INPUT_MAX_ACTIONS];
+static boolean input_consumed[INPUT_MAX_ACTIONS];
+
+static int input_capture_action = -1;
+
+static const event_t *input_event;
+static unsigned int input_prev_mouse;
+static unsigned int input_prev_joy;
+static unsigned int input_mouse_pressed;
+static unsigned int input_mouse_released;
+static unsigned int input_joy_pressed;
+static unsigned int input_joy_released;
+
+static const input_action_t *I_Input_GetAction(int action)
+{
+    for (int i = 0; i < input_action_count; i++)
+    {
+        if (input_actions[i].id == action)
+            return &input_actions[i];
+    }
+    return NULL;
+}
+
+static const char *I_Input_KeyName(int key, boolean raven)
+{
+    static char unknown[16];
+    const input_key_name_t *names = raven ? input_key_names_raven : input_key_names;
+    const size_t count = raven
+        ? sizeof(input_key_names_raven) / sizeof(input_key_names_raven[0])
+        : sizeof(input_key_names) / sizeof(input_key_names[0]);
+
+    if (key == ',')
+        return "COMMA";
+    if (key == '\\')
+        return "BACKSLASH";
+
+    for (size_t i = 0; i < count; i++)
+    {
+        if (names[i].key == key)
+            return names[i].name;
+    }
+
+    M_snprintf(unknown, sizeof(unknown), "KEY%d", key);
+    return unknown;
+}
+
+static const char *I_Input_MouseName(int button, char *buf, size_t buflen)
+{
+    switch (button)
+    {
+        case 0: return "MBL";
+        case 1: return "MBR";
+        case 2: return "MBM";
+        case 3: return "MWU";
+        case 4: return "MWD";
+        default:
+            M_snprintf(buf, buflen, "MB%d", button + 1);
+            return buf;
+    }
+}
+
+static const char *I_Input_GamepadName(int button, char *buf, size_t buflen)
+{
+    switch (button)
+    {
+        case SDL_CONTROLLER_BUTTON_A:         return "JOYA";
+        case SDL_CONTROLLER_BUTTON_B:         return "JOYB";
+        case SDL_CONTROLLER_BUTTON_X:         return "JOYX";
+        case SDL_CONTROLLER_BUTTON_Y:         return "JOYY";
+        case SDL_CONTROLLER_BUTTON_BACK:      return "JBACK";
+        case SDL_CONTROLLER_BUTTON_GUIDE:     return "JGUIDE";
+        case SDL_CONTROLLER_BUTTON_START:     return "JSTART";
+        case SDL_CONTROLLER_BUTTON_LEFTSTICK: return "JOYLS";
+        case SDL_CONTROLLER_BUTTON_RIGHTSTICK:return "JOYRS";
+        case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:  return "JOYLB";
+        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return "JOYRB";
+        case SDL_CONTROLLER_BUTTON_DPAD_UP:   return "JOYUP";
+        case SDL_CONTROLLER_BUTTON_DPAD_DOWN: return "JOYDN";
+        case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return "JOYLF";
+        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:return "JOYRG";
+        case GAMEPAD_BUTTON_TRIGGERLEFT:      return "JOYLT";
+        case GAMEPAD_BUTTON_TRIGGERRIGHT:     return "JOYRT";
+        default:
+            M_snprintf(buf, buflen, "JPAD%d", button + 1);
+            return buf;
+    }
+}
+
+static const char *I_Input_BindName(const input_bind_t *bind, char *buf, size_t buflen, boolean raven)
+{
+    if (bind->type == INPUT_TYPE_KEY)
+        return I_Input_KeyName(bind->value, raven);
+    if (bind->type == INPUT_TYPE_MOUSE)
+        return I_Input_MouseName(bind->value, buf, buflen);
+    if (bind->type == INPUT_TYPE_GAMEPAD)
+        return I_Input_GamepadName(bind->value, buf, buflen);
+    return "NONE";
+}
+
+static boolean I_Input_BindEqual(const input_bind_t *bind, int type, int value)
+{
+    return bind->type == type && bind->value == value;
+}
+
+static void I_Input_RemoveAt(int action, int index)
+{
+    for (int i = index; i < input_num_binds[action] - 1; i++)
+    {
+        input_bindings[action][i] = input_bindings[action][i + 1];
+    }
+
+    if (input_num_binds[action] > 0)
+    {
+        input_num_binds[action]--;
+        input_bindings[action][input_num_binds[action]].type = INPUT_TYPE_NONE;
+        input_bindings[action][input_num_binds[action]].value = 0;
+    }
+}
+
+static boolean I_Input_RemoveFromOtherActions(int action, int type, int value)
+{
+    const input_action_t *target = I_Input_GetAction(action);
+    boolean removed = false;
+
+    if (target == NULL)
+        return false;
+
+    for (int a = 0; a < input_action_count; a++)
+    {
+        const input_action_t *other = &input_actions[a];
+
+        if (other->id == action || other->group != target->group)
+            continue;
+
+        for (int i = 0; i < input_num_binds[other->id]; )
+        {
+            if (I_Input_BindEqual(&input_bindings[other->id][i], type, value))
+            {
+                I_Input_RemoveAt(other->id, i);
+                removed = true;
+            }
+            else
+            {
+                i++;
+            }
+        }
+    }
+
+    return removed;
+}
+
+static void I_Input_AddRaw(int action, int type, int value)
+{
+    const input_action_t *desc = I_Input_GetAction(action);
+
+    if (desc == NULL)
+        return;
+
+    for (int i = 0; i < input_num_binds[action]; i++)
+    {
+        if (I_Input_BindEqual(&input_bindings[action][i], type, value))
+            return;
+    }
+
+    if (input_num_binds[action] >= INPUT_MAX_BINDS)
+        return;
+
+    input_bindings[action][input_num_binds[action]].type = type;
+    input_bindings[action][input_num_binds[action]].value = value;
+    input_num_binds[action]++;
+}
+
+static void I_Input_AddMenuBind(int action, int type, int value)
+{
+    const input_action_t *desc = I_Input_GetAction(action);
+
+    if (desc == NULL)
+        return;
+
+    for (int i = 0; i < input_num_binds[action]; i++)
+    {
+        if (I_Input_BindEqual(&input_bindings[action][i], type, value))
+        {
+            I_Input_RemoveAt(action, i);
+            return;
+        }
+    }
+
+    I_Input_RemoveFromOtherActions(action, type, value);
+
+    if (input_num_binds[action] >= INPUT_MAX_BINDS)
+        I_Input_RemoveAt(action, INPUT_MAX_BINDS - 1);
+
+    input_bindings[action][input_num_binds[action]].type = type;
+    input_bindings[action][input_num_binds[action]].value = value;
+    input_num_binds[action]++;
+}
+
+void I_Input_Init(void)
+{
+    memset(input_bindings, 0, sizeof(input_bindings));
+    memset(input_num_binds, 0, sizeof(input_num_binds));
+    memset(input_consumed, 0, sizeof(input_consumed));
+
+    input_capture_action = -1;
+    input_event = NULL;
+    input_prev_mouse = 0;
+    input_prev_joy = 0;
+    input_mouse_pressed = 0;
+    input_mouse_released = 0;
+    input_joy_pressed = 0;
+    input_joy_released = 0;
+
+    I_Input_ResetDefaults();
+}
+
+void I_Input_BindVariables(void)
+{
+    for (int i = 0; i < input_action_count; i++)
+    {
+        M_BindInputVariable(input_actions[i].config_name, input_actions[i].id);
+    }
+}
+
+void I_Input_ResetDefaults(void)
+{
+    for (int a = 0; a < input_action_count; a++)
+    {
+        const input_action_t *desc = &input_actions[a];
+        memset(input_bindings[desc->id], 0, sizeof(input_bindings[desc->id]));
+        input_num_binds[desc->id] = 0;
+        input_consumed[desc->id] = false;
+
+        for (int i = 0; i < INPUT_MAX_BINDS; i++)
+        {
+            if (desc->defaults[i].type == INPUT_TYPE_NONE)
+                break;
+
+            input_bindings[desc->id][i] = desc->defaults[i];
+            input_num_binds[desc->id]++;
+        }
+    }
+}
+
+void I_Input_ClearAction(int action)
+{
+    if (I_Input_GetAction(action) == NULL)
+        return;
+
+    memset(input_bindings[action], 0, sizeof(input_bindings[action]));
+    input_num_binds[action] = 0;
+    input_consumed[action] = false;
+}
+
+int I_Input_FindByMenuItem(const void *menu, int item)
+{
+    for (int i = 0; i < input_action_count; i++)
+    {
+        if (input_actions[i].menu == menu && input_actions[i].menu_item == item)
+            return input_actions[i].id;
+    }
+
+    return -1;
+}
+
+boolean I_Input_ActionEmpty(int action)
+{
+    return I_Input_GetAction(action) != NULL && input_num_binds[action] == 0;
+}
+
+static boolean I_Input_AnyHeld(int action)
+{
+    for (int i = 0; i < input_num_binds[action]; i++)
+    {
+        const input_bind_t *b = &input_bindings[action][i];
+
+        if (b->type == INPUT_TYPE_KEY && G_KeyHeld(b->value))
+            return true;
+        if (b->type == INPUT_TYPE_MOUSE && G_MouseHeld(b->value))
+            return true;
+        if (b->type == INPUT_TYPE_GAMEPAD && G_JoyHeld(b->value))
+            return true;
+    }
+
+    return false;
+}
+
+boolean I_Input_ActionMouseActive(int action)
+{
+    for (int i = 0; i < input_num_binds[action]; i++)
+    {
+        const input_bind_t *b = &input_bindings[action][i];
+
+        if (b->type == INPUT_TYPE_MOUSE && G_MouseHeld(b->value))
+            return true;
+    }
+
+    return false;
+}
+
+boolean I_Input_Active(int action)
+{
+    if (I_Input_GetAction(action) == NULL)
+        return false;
+
+    if (input_consumed[action])
+    {
+        if (I_Input_AnyHeld(action))
+            return false;
+        input_consumed[action] = false;
+    }
+
+    return I_Input_AnyHeld(action);
+}
+
+void I_Input_Consume(int action)
+{
+    if (I_Input_GetAction(action) != NULL && I_Input_AnyHeld(action))
+        input_consumed[action] = true;
+}
+
+void I_Input_TrackEvent(const event_t *ev)
+{
+    input_event = ev;
+    input_mouse_pressed = 0;
+    input_mouse_released = 0;
+    input_joy_pressed = 0;
+    input_joy_released = 0;
+
+    if (ev == NULL)
+        return;
+
+    if (ev->type == ev_mouse)
+    {
+        const unsigned int state = (unsigned int) ev->data1;
+        input_mouse_pressed = state & ~input_prev_mouse;
+        input_mouse_released = input_prev_mouse & ~state;
+        input_prev_mouse = state;
+    }
+    else if (ev->type == ev_joystick)
+    {
+        const unsigned int state = (unsigned int) ev->data1;
+        input_joy_pressed = state & ~input_prev_joy;
+        input_joy_released = input_prev_joy & ~state;
+        input_prev_joy = state;
+    }
+}
+
+static boolean I_Input_MatchesEvent(const input_bind_t *b, boolean release)
+{
+    if (input_event == NULL)
+        return false;
+
+    if (b->type == INPUT_TYPE_KEY)
+    {
+        return input_event->type == (release ? ev_keyup : ev_keydown)
+            && input_event->data1 == b->value;
+    }
+    if (b->type == INPUT_TYPE_MOUSE)
+    {
+        if (input_event->type != ev_mouse)
+            return false;
+
+        const unsigned int mask = release ? input_mouse_released : input_mouse_pressed;
+        return b->value >= 0 && b->value < 32 && (mask & (1u << b->value)) != 0;
+    }
+    if (b->type == INPUT_TYPE_GAMEPAD)
+    {
+        if (input_event->type != ev_joystick)
+            return false;
+
+        const unsigned int mask = release ? input_joy_released : input_joy_pressed;
+        return b->value >= 0 && b->value < 32 && (mask & (1u << b->value)) != 0;
+    }
+
+    return false;
+}
+
+boolean I_Input_Activated(int action)
+{
+    for (int i = 0; i < input_num_binds[action]; i++)
+    {
+        if (I_Input_MatchesEvent(&input_bindings[action][i], false))
+            return true;
+    }
+
+    return false;
+}
+
+boolean I_Input_Deactivated(int action)
+{
+    for (int i = 0; i < input_num_binds[action]; i++)
+    {
+        if (I_Input_MatchesEvent(&input_bindings[action][i], true))
+            return true;
+    }
+
+    return false;
+}
+
+static boolean I_Input_IsNamedKey(const char *token, int *value)
+{
+    for (size_t i = 0; i < sizeof(input_key_names) / sizeof(input_key_names[0]); i++)
+    {
+        if (!strcasecmp(token, input_key_names[i].name))
+        {
+            *value = input_key_names[i].key;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static boolean I_Input_ParseToken(const char *token, input_bind_t *bind)
+{
+    char name[32];
+    size_t i;
+
+    for (i = 0; token[i] != '\0' && i + 1 < sizeof(name); i++)
+        name[i] = (char) tolower((unsigned char) token[i]);
+    name[i] = '\0';
+
+    if (name[0] == '\0' || strcmp(name, "none") == 0)
+        return false;
+
+    // Keyboard keys, including the two names that collide with config syntax.
+    if (strcmp(name, "comma") == 0)
+    {
+        bind->type = INPUT_TYPE_KEY;
+        bind->value = ',';
+        return true;
+    }
+    if (strcmp(name, "backslash") == 0)
+    {
+        bind->type = INPUT_TYPE_KEY;
+        bind->value = '\\';
+        return true;
+    }
+    // [PN] Raven games display [ and ] as ( and ); accept both spellings
+    // in the config so a hand-edited value matches what the menu shows.
+    if (strcmp(name, "(") == 0)
+    {
+        bind->type = INPUT_TYPE_KEY;
+        bind->value = '[';
+        return true;
+    }
+    if (strcmp(name, ")") == 0)
+    {
+        bind->type = INPUT_TYPE_KEY;
+        bind->value = ']';
+        return true;
+    }
+    if (strlen(name) == 1)
+    {
+        bind->type = INPUT_TYPE_KEY;
+        bind->value = name[0];
+        return true;
+    }
+    if (I_Input_IsNamedKey(token, &bind->value))
+    {
+        bind->type = INPUT_TYPE_KEY;
+        return true;
+    }
+
+    // Mouse buttons and wheel.
+    if (strcmp(name, "mbl") == 0 || strcmp(name, "lmb") == 0 || strcmp(name, "mouse1") == 0)
+    {
+        bind->type = INPUT_TYPE_MOUSE; bind->value = 0; return true;
+    }
+    if (strcmp(name, "mbr") == 0 || strcmp(name, "rmb") == 0 || strcmp(name, "mouse2") == 0)
+    {
+        bind->type = INPUT_TYPE_MOUSE; bind->value = 1; return true;
+    }
+    if (strcmp(name, "mbm") == 0 || strcmp(name, "mmb") == 0 || strcmp(name, "mouse3") == 0)
+    {
+        bind->type = INPUT_TYPE_MOUSE; bind->value = 2; return true;
+    }
+    if (strcmp(name, "mwu") == 0 || strcmp(name, "wheelup") == 0 || strcmp(name, "mouse4") == 0)
+    {
+        bind->type = INPUT_TYPE_MOUSE; bind->value = 3; return true;
+    }
+    if (strcmp(name, "mwd") == 0 || strcmp(name, "wheeldown") == 0 || strcmp(name, "mouse5") == 0)
+    {
+        bind->type = INPUT_TYPE_MOUSE; bind->value = 4; return true;
+    }
+    if (strncmp(name, "mb", 2) == 0 && isdigit((unsigned char) name[2]))
+    {
+        const int num = atoi(name + 2);
+        if (num >= 4)
+        {
+            bind->type = INPUT_TYPE_MOUSE; bind->value = num - 1; return true;
+        }
+    }
+
+    // Gamepad buttons.
+    if (strcmp(name, "joya") == 0) { bind->type = INPUT_TYPE_GAMEPAD; bind->value = SDL_CONTROLLER_BUTTON_A; return true; }
+    if (strcmp(name, "joyb") == 0) { bind->type = INPUT_TYPE_GAMEPAD; bind->value = SDL_CONTROLLER_BUTTON_B; return true; }
+    if (strcmp(name, "joyx") == 0) { bind->type = INPUT_TYPE_GAMEPAD; bind->value = SDL_CONTROLLER_BUTTON_X; return true; }
+    if (strcmp(name, "joyy") == 0) { bind->type = INPUT_TYPE_GAMEPAD; bind->value = SDL_CONTROLLER_BUTTON_Y; return true; }
+    if (strcmp(name, "jback") == 0) { bind->type = INPUT_TYPE_GAMEPAD; bind->value = SDL_CONTROLLER_BUTTON_BACK; return true; }
+    if (strcmp(name, "jguide") == 0) { bind->type = INPUT_TYPE_GAMEPAD; bind->value = SDL_CONTROLLER_BUTTON_GUIDE; return true; }
+    if (strcmp(name, "jstart") == 0) { bind->type = INPUT_TYPE_GAMEPAD; bind->value = SDL_CONTROLLER_BUTTON_START; return true; }
+    if (strcmp(name, "joyls") == 0) { bind->type = INPUT_TYPE_GAMEPAD; bind->value = SDL_CONTROLLER_BUTTON_LEFTSTICK; return true; }
+    if (strcmp(name, "joyrs") == 0) { bind->type = INPUT_TYPE_GAMEPAD; bind->value = SDL_CONTROLLER_BUTTON_RIGHTSTICK; return true; }
+    if (strcmp(name, "joylb") == 0) { bind->type = INPUT_TYPE_GAMEPAD; bind->value = SDL_CONTROLLER_BUTTON_LEFTSHOULDER; return true; }
+    if (strcmp(name, "joyrb") == 0) { bind->type = INPUT_TYPE_GAMEPAD; bind->value = SDL_CONTROLLER_BUTTON_RIGHTSHOULDER; return true; }
+    if (strcmp(name, "joyup") == 0) { bind->type = INPUT_TYPE_GAMEPAD; bind->value = SDL_CONTROLLER_BUTTON_DPAD_UP; return true; }
+    if (strcmp(name, "joydn") == 0) { bind->type = INPUT_TYPE_GAMEPAD; bind->value = SDL_CONTROLLER_BUTTON_DPAD_DOWN; return true; }
+    if (strcmp(name, "joylf") == 0) { bind->type = INPUT_TYPE_GAMEPAD; bind->value = SDL_CONTROLLER_BUTTON_DPAD_LEFT; return true; }
+    if (strcmp(name, "joyrg") == 0) { bind->type = INPUT_TYPE_GAMEPAD; bind->value = SDL_CONTROLLER_BUTTON_DPAD_RIGHT; return true; }
+    if (strcmp(name, "joylt") == 0) { bind->type = INPUT_TYPE_GAMEPAD; bind->value = GAMEPAD_BUTTON_TRIGGERLEFT; return true; }
+    if (strcmp(name, "joyrt") == 0) { bind->type = INPUT_TYPE_GAMEPAD; bind->value = GAMEPAD_BUTTON_TRIGGERRIGHT; return true; }
+    if (strncmp(name, "jpad", 4) == 0 && isdigit((unsigned char) name[4]))
+    {
+        const int num = atoi(name + 4);
+        if (num >= 1)
+        {
+            bind->type = INPUT_TYPE_GAMEPAD; bind->value = num - 1; return true;
+        }
+    }
+
+    return false;
+}
+
+void I_Input_ParseConfig(int action, const char *value)
+{
+    char *copy;
+    char *token;
+
+    if (I_Input_GetAction(action) == NULL)
+        return;
+
+    I_Input_ClearAction(action);
+
+    if (value == NULL || value[0] == '\0')
+        return;
+
+    copy = M_StringDuplicate(value);
+
+    for (token = strtok(copy, ","); token != NULL; token = strtok(NULL, ","))
+    {
+        input_bind_t bind;
+
+        while (*token != '\0' && isspace((unsigned char) *token))
+            token++;
+        {
+            char *end = token + strlen(token);
+            while (end > token && isspace((unsigned char) end[-1]))
+                *--end = '\0';
+        }
+
+        if (I_Input_ParseToken(token, &bind))
+            I_Input_AddRaw(action, bind.type, bind.value);
+    }
+
+    free(copy);
+}
+
+void I_Input_FormatConfig(int action, char *buf, size_t buflen)
+{
+    char namebuf[32];
+    size_t len = 0;
+
+    if (buf == NULL || buflen == 0)
+        return;
+
+    buf[0] = '\0';
+
+    for (int i = 0; i < input_num_binds[action]; i++)
+    {
+        const char *name = I_Input_BindName(&input_bindings[action][i],
+                                          namebuf, sizeof(namebuf), false);
+
+        if (len > 0 && len + 2 < buflen)
+        {
+            buf[len++] = ',';
+            buf[len++] = ' ';
+            buf[len] = '\0';
+        }
+        if (len < buflen - 1)
+        {
+            M_snprintf(buf + len, buflen - len, "%s", name);
+            len = strlen(buf);
+        }
+    }
+
+    if (len == 0)
+        M_snprintf(buf, buflen, "NONE");
+}
+
+static const char *I_Input_FormatDisplay(int action, boolean raven)
+{
+    static char buf[128];
+    char namebuf[32];
+    size_t len = 0;
+
+    if (I_Input_GetAction(action) == NULL)
+        return "---";
+
+    if (input_capture_action == action)
+        return "?";
+
+    buf[0] = '\0';
+
+    for (int i = 0; i < input_num_binds[action]; i++)
+    {
+        const char *name = I_Input_BindName(&input_bindings[action][i],
+                                          namebuf, sizeof(namebuf), raven);
+
+        if (len > 0 && len + 2 < sizeof(buf))
+        {
+            buf[len++] = ',';
+            buf[len++] = ' ';
+            buf[len] = '\0';
+        }
+        if (len < sizeof(buf) - 1)
+        {
+            M_snprintf(buf + len, sizeof(buf) - len, "%s", name);
+            len = strlen(buf);
+        }
+    }
+
+    if (len == 0)
+        return "---";
+
+    return buf;
+}
+
+const char *I_Input_ActionDisplay(int action)
+{
+    return I_Input_FormatDisplay(action, false);
+}
+
+const char *I_Input_ActionDisplayRaven(int action)
+{
+    return I_Input_FormatDisplay(action, true);
+}
+
+void I_Input_BeginCapture(int action)
+{
+    if (I_Input_GetAction(action) != NULL)
+        input_capture_action = action;
+}
+
+void I_Input_CancelCapture(void)
+{
+    input_capture_action = -1;
+}
+
+boolean I_Input_IsCapturing(void)
+{
+    return input_capture_action != -1;
+}
+
+boolean I_Input_IsCapturingAction(int action)
+{
+    return input_capture_action == action;
+}
+
+boolean I_Input_CaptureEvent(const event_t *ev)
+{
+    if (input_capture_action == -1 || ev == NULL)
+        return false;
+
+    if (ev->type == ev_keydown)
+    {
+        if (ev->data1 == KEY_ESCAPE)
+        {
+            I_Input_CancelCapture();
+            return true;
+        }
+
+        if (ev->data1 != 0)
+        {
+            I_Input_AddMenuBind(input_capture_action, INPUT_TYPE_KEY, ev->data1);
+            I_Input_CancelCapture();
+        }
+        return true;
+    }
+
+    if (ev->type == ev_mouse && input_mouse_pressed != 0)
+    {
+        for (int b = 0; b < 32; b++)
+        {
+            if (input_mouse_pressed & (1u << b))
+            {
+                I_Input_AddMenuBind(input_capture_action, INPUT_TYPE_MOUSE, b);
+                I_Input_CancelCapture();
+                break;
+            }
+        }
+        return true;
+    }
+
+    if (ev->type == ev_joystick && input_joy_pressed != 0)
+    {
+        for (int b = 0; b < 32; b++)
+        {
+            if (input_joy_pressed & (1u << b))
+            {
+                I_Input_AddMenuBind(input_capture_action, INPUT_TYPE_GAMEPAD, b);
+                I_Input_CancelCapture();
+                break;
+            }
+        }
+        return true;
+    }
+
+    return true;
+}
 
 
-// 
-// Bind all of the common controls used by Doom and all other games.
+//
+// Initialize unified action bindings and bind settings.
 //
 
 void M_BindControls (void)
 {
-    //
-    // Keyboard controls
-    //
+    // [PN] Initialize unified action bindings before loading the config.
+    I_Input_Init();
+    I_Input_BindVariables();
 
-    // Movement
+    M_BindIntVariable("always_run",       &always_run);
+    M_BindIntVariable("mouse_dclick_use", &mouse_dclick_use);
+    M_BindIntVariable("ctrl_noartiskip",  &ctrl_noartiskip);
 
-    M_BindIntVariableKeybind("key_up",          &key_up,          "key_up2",          &key_up2);
-    M_BindIntVariableKeybind("key_down",        &key_down,        "key_down2",        &key_down2);
-    M_BindIntVariableKeybind("key_right",       &key_right,       "key_right2",       &key_right2);
-    M_BindIntVariableKeybind("key_left",        &key_left,        "key_left2",        &key_left2);
-    M_BindIntVariableKeybind("key_strafeleft",  &key_strafeleft,  "key_strafeleft2",  &key_strafeleft2);
-    M_BindIntVariableKeybind("key_straferight", &key_straferight, "key_straferight2", &key_straferight2);
-    M_BindIntVariableKeybind("key_speed",       &key_speed,       "key_speed2",       &key_speed2);
-    M_BindIntVariableKeybind("key_strafe",      &key_strafe,      "key_strafe2",      &key_strafe2);
-    M_BindIntVariableKeybind("key_180turn",     &key_180turn,     "key_180turn2",     &key_180turn2);
-
-    // Action
-
-    M_BindIntVariableKeybind("key_fire", &key_fire, "key_fire2", &key_fire2);
-    M_BindIntVariableKeybind("key_use",  &key_use,  "key_use2",  &key_use2);
-
-    // Advanced movement
-
-    M_BindIntVariable("always_run", &always_run);
-    M_BindIntVariableKeybind("key_autorun",    &key_autorun,    "key_autorun2",    &key_autorun2); // [crispy]
-    M_BindIntVariableKeybind("key_mouse_look", &key_mouse_look, "key_mouse_look2", &key_mouse_look2);
-    M_BindIntVariableKeybind("key_novert",     &key_novert,     "key_novert2",     &key_novert2);
-
-    // Special keys
-
-    M_BindIntVariableKeybind("key_prevlevel",     &key_prevlevel,     "key_prevlevel2",     &key_prevlevel2);   // [PN]
-    M_BindIntVariableKeybind("key_reloadlevel",   &key_reloadlevel,   "key_reloadlevel2",   &key_reloadlevel2); // [crispy]
-    M_BindIntVariableKeybind("key_nextlevel",     &key_nextlevel,     "key_nextlevel2",     &key_nextlevel2);   // [crispy]
-    M_BindIntVariableKeybind("key_demospeed",     &key_demospeed,     "key_demospeed2",     &key_demospeed2);   // [crispy]
-    M_BindIntVariableKeybind("key_flip_levels",   &key_flip_levels,   "key_flip_levels2",   &key_flip_levels2); // [crispy]
-    M_BindIntVariableKeybind("key_widget_enable", &key_widget_enable, "key_widget_enable2", &key_widget_enable2);
-
-    // Special modes
-
-    M_BindIntVariableKeybind("key_spectator",   &key_spectator,   "key_spectator2",   &key_spectator2); // RestlessRodent -- CRL 
-    M_BindIntVariableKeybind("key_freeze",      &key_freeze,      "key_freeze2",      &key_freeze2);
-    M_BindIntVariableKeybind("key_notarget",    &key_notarget,    "key_notarget2",    &key_notarget2);
-    M_BindIntVariableKeybind("key_buddha",      &key_buddha,      "key_buddha2",      &key_buddha2);
-    M_BindIntVariableKeybind("key_shorttics",   &key_shorttics,   "key_shorttics2",   &key_shorttics2);
-    M_BindIntVariableKeybind("key_speed_up",    &key_speed_up,    "key_speed_up2",    &key_speed_up2);   // [PN]
-    M_BindIntVariableKeybind("key_speed_down",  &key_speed_down,  "key_speed_down2",  &key_speed_down2); // [PN]
-    M_BindIntVariableKeybind("key_speed_reset", &key_speed_reset, "key_speed_reset2", &key_speed_reset2);// [PN]
-    M_BindIntVariableKeybind("key_rewind",      &key_rewind,      "key_rewind2",      &key_rewind2);     // [PN]
-
-    // Weapons
-
-    M_BindIntVariableKeybind("key_weapon1",    &key_weapon1,    "key_weapon1_2",   &key_weapon1_2);
-    M_BindIntVariableKeybind("key_weapon2",    &key_weapon2,    "key_weapon2_2",   &key_weapon2_2);
-    M_BindIntVariableKeybind("key_weapon3",    &key_weapon3,    "key_weapon3_2",   &key_weapon3_2);
-    M_BindIntVariableKeybind("key_weapon4",    &key_weapon4,    "key_weapon4_2",   &key_weapon4_2);
-    M_BindIntVariableKeybind("key_weapon5",    &key_weapon5,    "key_weapon5_2",   &key_weapon5_2);
-    M_BindIntVariableKeybind("key_weapon6",    &key_weapon6,    "key_weapon6_2",   &key_weapon6_2);
-    M_BindIntVariableKeybind("key_weapon7",    &key_weapon7,    "key_weapon7_2",   &key_weapon7_2);
-    M_BindIntVariableKeybind("key_weapon8",    &key_weapon8,    "key_weapon8_2",   &key_weapon8_2);
-    M_BindIntVariableKeybind("key_prevweapon", &key_prevweapon, "key_prevweapon2", &key_prevweapon2);
-    M_BindIntVariableKeybind("key_nextweapon", &key_nextweapon, "key_nextweapon2", &key_nextweapon2);
-
-    // Automap
-
-    M_BindIntVariableKeybind("key_map_toggle",    &key_map_toggle,    "key_map_toggle2",    &key_map_toggle2);
-    M_BindIntVariableKeybind("key_map_mini",      &key_map_mini,      "key_map_mini2",      &key_map_mini2);
-    M_BindIntVariableKeybind("key_map_zoomin",    &key_map_zoomin,    "key_map_zoomin2",    &key_map_zoomin2);
-    M_BindIntVariableKeybind("key_map_zoomout",   &key_map_zoomout,   "key_map_zoomout2",   &key_map_zoomout2);
-    M_BindIntVariableKeybind("key_map_maxzoom",   &key_map_maxzoom,   "key_map_maxzoom2",   &key_map_maxzoom2);
-    M_BindIntVariableKeybind("key_map_follow",    &key_map_follow,    "key_map_follow2",    &key_map_follow2);
-    M_BindIntVariableKeybind("key_map_rotate",    &key_map_rotate,    "key_map_rotate2",    &key_map_rotate2);
-    M_BindIntVariableKeybind("key_map_overlay",   &key_map_overlay,   "key_map_overlay2",   &key_map_overlay2);
-    M_BindIntVariableKeybind("key_map_mousepan",  &key_map_mousepan,  "key_map_mousepan2",  &key_map_mousepan2);
-    M_BindIntVariableKeybind("key_map_highlight", &key_map_highlight, "key_map_highlight2", &key_map_highlight2);
-    M_BindIntVariableKeybind("key_map_grid",      &key_map_grid,      "key_map_grid2",      &key_map_grid2);
-    M_BindIntVariableKeybind("key_map_mark",      &key_map_mark,      "key_map_mark2",      &key_map_mark2);
-    M_BindIntVariableKeybind("key_map_clearmark", &key_map_clearmark, "key_map_clearmark2", &key_map_clearmark2);
-    M_BindIntVariable("key_map_north", &key_map_north);
-    M_BindIntVariable("key_map_south", &key_map_south);
-    M_BindIntVariable("key_map_east",  &key_map_east);
-    M_BindIntVariable("key_map_west",  &key_map_west);
-
-    // Function keys
-
-    M_BindIntVariableKeybind("key_menu_help",     &key_menu_help,     "key_menu_help2",     &key_menu_help2);
-    M_BindIntVariableKeybind("key_menu_save",     &key_menu_save,     "key_menu_save2",     &key_menu_save2);
-    M_BindIntVariableKeybind("key_menu_load",     &key_menu_load,     "key_menu_load2",     &key_menu_load2);
-    M_BindIntVariableKeybind("key_menu_volume",   &key_menu_volume,   "key_menu_volume2",   &key_menu_volume2);
-    M_BindIntVariableKeybind("key_menu_detail",   &key_menu_detail,   "key_menu_detail2",   &key_menu_detail2);
-    M_BindIntVariableKeybind("key_menu_qsave",    &key_menu_qsave,    "key_menu_qsave2",    &key_menu_qsave2);
-    M_BindIntVariableKeybind("key_menu_endgame",  &key_menu_endgame,  "key_menu_endgame2",  &key_menu_endgame2);
-    M_BindIntVariableKeybind("key_menu_messages", &key_menu_messages, "key_menu_messages2", &key_menu_messages2);
-    M_BindIntVariableKeybind("key_menu_qload",    &key_menu_qload,    "key_menu_qload2",    &key_menu_qload2);
-    M_BindIntVariableKeybind("key_menu_quit",     &key_menu_quit,     "key_menu_quit2",     &key_menu_quit2);
-    M_BindIntVariableKeybind("key_menu_gammad",   &key_menu_gammad,   "key_menu_gammad2",   &key_menu_gammad2);
-    M_BindIntVariableKeybind("key_menu_gamma",    &key_menu_gamma,    "key_menu_gamma2",    &key_menu_gamma2);
-    M_BindIntVariableKeybind("key_spy",           &key_spy,           "key_spy2",           &key_spy2);
-
-    // Shortcut keys
-
-    M_BindIntVariableKeybind("key_pause",           &key_pause,           "key_pause2",           &key_pause2);
-    M_BindIntVariableKeybind("key_menu_screenshot", &key_menu_screenshot, "key_menu_screenshot2", &key_menu_screenshot2);
-    M_BindIntVariableKeybind("key_menu_cleanshot",  &key_menu_cleanshot,  "key_menu_cleanshot2",  &key_menu_cleanshot2);
 #ifdef _WIN32
     // [JN] Pressing PrintScreen on Windows 11 opens the Snipping Tool.
     // Re-register PrintScreen key pressing for port needs to avoid this.
     // Taken from DOOM Retro.
-    if (key_menu_screenshot == KEY_PRTSCR)
-    {
-        RegisterHotKey(NULL, 1, MOD_ALT, VK_SNAPSHOT);
-        RegisterHotKey(NULL, 2, 0, VK_SNAPSHOT);
-    }
+    RegisterHotKey(NULL, 1, MOD_ALT, VK_SNAPSHOT);
+    RegisterHotKey(NULL, 2, 0, VK_SNAPSHOT);
 #endif
-    M_BindIntVariableKeybind("key_demo_quit",  &key_demo_quit,  "key_demo_quit2",  &key_demo_quit2);
-    M_BindIntVariableKeybind("key_switch_ost", &key_switch_ost, "key_switch_ost2", &key_switch_ost2);
-
-    // Special menu keys, not available for rebinding
-
-    M_BindIntVariable("key_menu_activate",      &key_menu_activate);
-    M_BindIntVariable("key_menu_up",            &key_menu_up);
-    M_BindIntVariable("key_menu_down",          &key_menu_down);
-    M_BindIntVariable("key_menu_left",          &key_menu_left);
-    M_BindIntVariable("key_menu_right",         &key_menu_right);
-    M_BindIntVariable("key_menu_back",          &key_menu_back);
-    M_BindIntVariable("key_menu_forward",       &key_menu_forward);
-    M_BindIntVariable("key_menu_confirm",       &key_menu_confirm);
-    M_BindIntVariable("key_menu_abort",         &key_menu_abort);
-    M_BindIntVariable("key_menu_incscreen",     &key_menu_incscreen);
-    M_BindIntVariable("key_menu_decscreen",     &key_menu_decscreen);
-
-    //
-    // Mouse controls
-    //
-
-    M_BindIntVariableKeybind("mouseb_fire",        &mousebfire,        "mouseb_fire2",        &mousebfire2);
-    M_BindIntVariableKeybind("mouseb_forward",     &mousebforward,     "mouseb_forward2",     &mousebforward2);
-    M_BindIntVariableKeybind("mouseb_backward",    &mousebbackward,    "mouseb_backward2",    &mousebbackward2);
-    M_BindIntVariableKeybind("mouseb_use",         &mousebuse,         "mouseb_use2",         &mousebuse2);
-    M_BindIntVariableKeybind("mouseb_speed",       &mousebspeed,       "mouseb_speed2",       &mousebspeed2);
-    M_BindIntVariableKeybind("mouseb_strafe",      &mousebstrafe,      "mouseb_strafe2",      &mousebstrafe2);
-    M_BindIntVariableKeybind("mouseb_strafeleft",  &mousebstrafeleft,  "mouseb_strafeleft2",  &mousebstrafeleft2);
-    M_BindIntVariableKeybind("mouseb_straferight", &mousebstraferight, "mouseb_straferight2", &mousebstraferight2);
-    M_BindIntVariableKeybind("mouseb_prevweapon",  &mousebprevweapon,  "mouseb_prevweapon2",  &mousebprevweapon2);
-    M_BindIntVariableKeybind("mouseb_nextweapon",  &mousebnextweapon,  "mouseb_nextweapon2",  &mousebnextweapon2);
-    M_BindIntVariable("mouse_dclick_use", &mouse_dclick_use);
-
-    //
-    // Joystick controls
-    //
-
-    M_BindIntVariable("joybtn_fire",             &joybfire);
-    M_BindIntVariable("joybtn_strafe",           &joybstrafe);
-    M_BindIntVariable("joybtn_use",              &joybuse);
-    M_BindIntVariable("joybtn_speed",            &joybspeed);
-    M_BindIntVariable("joybtn_strafeleft",       &joybstrafeleft);
-    M_BindIntVariable("joybtn_straferight",      &joybstraferight);
-    M_BindIntVariable("joybtn_prevweapon",       &joybprevweapon);
-    M_BindIntVariable("joybtn_nextweapon",       &joybnextweapon);
-    M_BindIntVariable("joybtn_menu_activate",    &joybmenu);
-    M_BindIntVariable("joybtn_toggle_automap",   &joybautomap);
-}
-
-void M_BindHereticControls (void)
-{
-    M_BindIntVariableKeybind("key_lookup",     &key_lookup,     "key_lookup2",     &key_lookup2);
-    M_BindIntVariableKeybind("key_lookdown",   &key_lookdown,   "key_lookdown2",   &key_lookdown2);
-    M_BindIntVariableKeybind("key_lookcenter", &key_lookcenter, "key_lookcenter2", &key_lookcenter2);
-
-    M_BindIntVariableKeybind("key_flyup",     &key_flyup,     "key_flyup2",     &key_flyup2);
-    M_BindIntVariableKeybind("key_flydown",   &key_flydown,   "key_flydown2",   &key_flydown2);
-    M_BindIntVariableKeybind("key_flycenter", &key_flycenter, "key_flycenter2", &key_flycenter2);
-
-    M_BindIntVariableKeybind("key_invleft",     &key_invleft,     "key_invleft2",     &key_invleft2);
-    M_BindIntVariableKeybind("key_invright",    &key_invright,    "key_invright2",    &key_invright2);
-    M_BindIntVariableKeybind("key_useartifact", &key_useartifact, "key_useartifact2", &key_useartifact2);
-
-    M_BindIntVariableKeybind("key_arti_quartz",       &key_arti_quartz,       "key_arti_quartz2",       &key_arti_quartz2);
-    M_BindIntVariableKeybind("key_arti_urn",          &key_arti_urn,          "key_arti_urn2",          &key_arti_urn2);
-    M_BindIntVariableKeybind("key_arti_bomb",         &key_arti_bomb,         "key_arti_bomb2",         &key_arti_bomb2);
-    M_BindIntVariableKeybind("key_arti_tome",         &key_arti_tome,         "key_arti_tome2",         &key_arti_tome2);
-    M_BindIntVariableKeybind("key_arti_ring",         &key_arti_ring,         "key_arti_ring2",         &key_arti_ring2);
-    M_BindIntVariableKeybind("key_arti_chaosdevice",  &key_arti_chaosdevice,  "key_arti_chaosdevice2",  &key_arti_chaosdevice2);
-    M_BindIntVariableKeybind("key_arti_shadowsphere", &key_arti_shadowsphere, "key_arti_shadowsphere2", &key_arti_shadowsphere2);
-    M_BindIntVariableKeybind("key_arti_wings",        &key_arti_wings,        "key_arti_wings2",        &key_arti_wings2);
-    M_BindIntVariableKeybind("key_arti_torch",        &key_arti_torch,        "key_arti_torch2",        &key_arti_torch2);
-    M_BindIntVariableKeybind("key_arti_morph",        &key_arti_morph,        "key_arti_morph2",        &key_arti_morph2);
-
-    M_BindIntVariableKeybind("mouseb_invleft",     &mousebinvleft,     "mouseb_invleft2",     &mousebinvleft2);
-    M_BindIntVariableKeybind("mouseb_invright",    &mousebinvright,    "mouseb_invright2",    &mousebinvright2);
-    M_BindIntVariableKeybind("mouseb_useartifact", &mousebuseartifact, "mouseb_useartifact2", &mousebuseartifact2);
-
-    M_BindIntVariableKeybind("mouseb_arti_quartz",       &mouseb_arti_quartz,       "mouseb_arti_quartz2",       &mouseb_arti_quartz2);
-    M_BindIntVariableKeybind("mouseb_arti_urn",          &mouseb_arti_urn,          "mouseb_arti_urn2",          &mouseb_arti_urn2);
-    M_BindIntVariableKeybind("mouseb_arti_bomb",         &mouseb_arti_bomb,         "mouseb_arti_bomb2",         &mouseb_arti_bomb2);
-    M_BindIntVariableKeybind("mouseb_arti_tome",         &mouseb_arti_tome,         "mouseb_arti_tome2",         &mouseb_arti_tome2);
-    M_BindIntVariableKeybind("mouseb_arti_ring",         &mouseb_arti_ring,         "mouseb_arti_ring2",         &mouseb_arti_ring2);
-    M_BindIntVariableKeybind("mouseb_arti_chaosdevice",  &mouseb_arti_chaosdevice,  "mouseb_arti_chaosdevice2",  &mouseb_arti_chaosdevice2);
-    M_BindIntVariableKeybind("mouseb_arti_shadowsphere", &mouseb_arti_shadowsphere, "mouseb_arti_shadowsphere2", &mouseb_arti_shadowsphere2);
-    M_BindIntVariableKeybind("mouseb_arti_wings",        &mouseb_arti_wings,        "mouseb_arti_wings2",        &mouseb_arti_wings2);
-    M_BindIntVariableKeybind("mouseb_arti_torch",        &mouseb_arti_torch,        "mouseb_arti_torch2",        &mouseb_arti_torch2);
-    M_BindIntVariableKeybind("mouseb_arti_morph",        &mouseb_arti_morph,        "mouseb_arti_morph2",        &mouseb_arti_morph2);
-
-    M_BindIntVariable("joybtn_invleft",     &joybinvleft);
-    M_BindIntVariable("joybtn_invright",    &joybinvright);
-    M_BindIntVariable("joybtn_useartifact", &joybuseartifact);
-    M_BindIntVariable("joybtn_flyup",       &joybflyup);
-    M_BindIntVariable("joybtn_flydown",     &joybflydown);
-    M_BindIntVariable("joybtn_flycenter",   &joybflycenter);
-
-    M_BindIntVariable("ctrl_noartiskip",        &ctrl_noartiskip);
-}
-
-void M_BindHexenControls(void)
-{
-    M_BindIntVariableKeybind("key_jump",    &key_jump,   "key_jump2",    &key_jump2);
-    M_BindIntVariableKeybind("mouseb_jump", &mousebjump, "mouseb_jump2", &mousebjump2);
-    M_BindIntVariable("joybtn_jump",        &joybjump);
-
-    M_BindIntVariableKeybind("key_arti_all",             &key_arti_all,             "key_arti_all2",             &key_arti_all2);
-    M_BindIntVariableKeybind("key_arti_health",          &key_arti_health,          "key_arti_health2",          &key_arti_health2);
-    M_BindIntVariableKeybind("key_arti_poisonbag",       &key_arti_poisonbag,       "key_arti_poisonbag2",       &key_arti_poisonbag2);
-    M_BindIntVariableKeybind("key_arti_blastradius",     &key_arti_blastradius,     "key_arti_blastradius2",     &key_arti_blastradius2);
-    M_BindIntVariableKeybind("key_arti_teleport",        &key_arti_teleport,        "key_arti_teleport2",        &key_arti_teleport2);
-    M_BindIntVariableKeybind("key_arti_teleportother",   &key_arti_teleportother,   "key_arti_teleportother2",   &key_arti_teleportother2);
-    M_BindIntVariableKeybind("key_arti_egg",             &key_arti_egg,             "key_arti_egg2",             &key_arti_egg2);
-    M_BindIntVariableKeybind("key_arti_invulnerability", &key_arti_invulnerability, "key_arti_invulnerability2", &key_arti_invulnerability2);
-
-    // Extra artifacts
-    M_BindIntVariableKeybind("key_arti_servant", &key_arti_servant, "key_arti_servant2", &key_arti_servant2);
-    M_BindIntVariableKeybind("key_arti_bracers", &key_arti_bracers, "key_arti_bracers2", &key_arti_bracers2);
-    M_BindIntVariableKeybind("key_arti_boots",   &key_arti_boots,   "key_arti_boots2",   &key_arti_boots2);
-    M_BindIntVariableKeybind("key_arti_krater",  &key_arti_krater,  "key_arti_krater2",  &key_arti_krater2);
-    M_BindIntVariableKeybind("key_arti_incant",  &key_arti_incant,  "key_arti_incant2",  &key_arti_incant2);
-
-    M_BindIntVariableKeybind("mouseb_arti_all",             &mouseb_arti_all,             "mouseb_arti_all2",             &mouseb_arti_all2);
-    M_BindIntVariableKeybind("mouseb_arti_health",          &mouseb_arti_health,          "mouseb_arti_health2",          &mouseb_arti_health2);
-    M_BindIntVariableKeybind("mouseb_arti_poisonbag",       &mouseb_arti_poisonbag,       "mouseb_arti_poisonbag2",       &mouseb_arti_poisonbag2);
-    M_BindIntVariableKeybind("mouseb_arti_blastradius",     &mouseb_arti_blastradius,     "mouseb_arti_blastradius2",     &mouseb_arti_blastradius2);
-    M_BindIntVariableKeybind("mouseb_arti_teleport",        &mouseb_arti_teleport,        "mouseb_arti_teleport2",        &mouseb_arti_teleport2);
-    M_BindIntVariableKeybind("mouseb_arti_teleportother",   &mouseb_arti_teleportother,   "mouseb_arti_teleportother2",   &mouseb_arti_teleportother2);
-    M_BindIntVariableKeybind("mouseb_arti_egg",             &mouseb_arti_egg,             "mouseb_arti_egg2",             &mouseb_arti_egg2);
-    M_BindIntVariableKeybind("mouseb_arti_invulnerability", &mouseb_arti_invulnerability, "mouseb_arti_invulnerability2", &mouseb_arti_invulnerability2);
-    M_BindIntVariableKeybind("mouseb_arti_servant",         &mouseb_arti_servant,         "mouseb_arti_servant2",         &mouseb_arti_servant2);
-    M_BindIntVariableKeybind("mouseb_arti_bracers",         &mouseb_arti_bracers,         "mouseb_arti_bracers2",         &mouseb_arti_bracers2);
-    M_BindIntVariableKeybind("mouseb_arti_boots",           &mouseb_arti_boots,           "mouseb_arti_boots2",           &mouseb_arti_boots2);
-    M_BindIntVariableKeybind("mouseb_arti_krater",          &mouseb_arti_krater,          "mouseb_arti_krater2",          &mouseb_arti_krater2);
-    M_BindIntVariableKeybind("mouseb_arti_incant",          &mouseb_arti_incant,          "mouseb_arti_incant2",          &mouseb_arti_incant2);
-}
-
-void M_BindChatControls (unsigned int num_players)
-{
-    char name[32];  // haleyjd: 20 not large enough - Thank you, come again!
-    char name2[32];
-    unsigned int i; // haleyjd: signedness conflict
-
-    M_BindIntVariableKeybind("key_multi_msg", &key_multi_msg, "key_multi_msg2", &key_multi_msg2);
-
-    for (i = 0 ; i < num_players ; ++i)
-    {
-        M_snprintf(name, sizeof(name), "key_multi_msgplayer%i", i + 1);
-        M_snprintf(name2, sizeof(name2), "key_multi_msgplayer%i_2", i + 1);
-        M_BindIntVariableKeybind(name, &key_multi_msgplayer[i],
-                                 name2, &key_multi_msgplayer2[i]);
-    }
 }

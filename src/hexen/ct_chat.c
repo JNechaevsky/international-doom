@@ -189,7 +189,7 @@ boolean CT_Responder (event_t *ev)
         shiftdown = (ev->type == ev_keydown);
         return false;
     }
-    if (gamestate != GS_LEVEL || ev->type != ev_keydown)
+    if (gamestate != GS_LEVEL)
     {
         return false;
     }
@@ -197,39 +197,39 @@ boolean CT_Responder (event_t *ev)
     {
         int sendto = 0;
 
-        if (ev->data1 == key_multi_msg || ev->data1 == key_multi_msg2)
+        if (I_Input_Activated(INPUT_MULTI_MSG))
         {
             sendto = CT_PLR_ALL;
         }
-        else if (ev->data1 == key_multi_msgplayer[0] || ev->data1 == key_multi_msgplayer2[0])
+        else if (I_Input_Activated(INPUT_MULTI_MSGPLAYER1))
         {
             sendto = CT_PLR_BLUE;
         }
-        else if (ev->data1 == key_multi_msgplayer[1] || ev->data1 == key_multi_msgplayer2[1])
+        else if (I_Input_Activated(INPUT_MULTI_MSGPLAYER2))
         {
             sendto = CT_PLR_RED;
         }
-        else if (ev->data1 == key_multi_msgplayer[2] || ev->data1 == key_multi_msgplayer2[2])
+        else if (I_Input_Activated(INPUT_MULTI_MSGPLAYER3))
         {
             sendto = CT_PLR_YELLOW;
         }
-        else if (ev->data1 == key_multi_msgplayer[3] || ev->data1 == key_multi_msgplayer2[3])
+        else if (I_Input_Activated(INPUT_MULTI_MSGPLAYER4))
         {
             sendto = CT_PLR_GREEN;
         }
-        else if (ev->data1 == key_multi_msgplayer[4] || ev->data1 == key_multi_msgplayer2[4])
+        else if (I_Input_Activated(INPUT_MULTI_MSGPLAYER5))
         {
             sendto = CT_PLR_PLAYER5;
         }
-        else if (ev->data1 == key_multi_msgplayer[5] || ev->data1 == key_multi_msgplayer2[5])
+        else if (I_Input_Activated(INPUT_MULTI_MSGPLAYER6))
         {
             sendto = CT_PLR_PLAYER6;
         }
-        else if (ev->data1 == key_multi_msgplayer[6] || ev->data1 == key_multi_msgplayer2[6])
+        else if (I_Input_Activated(INPUT_MULTI_MSGPLAYER7))
         {
             sendto = CT_PLR_PLAYER7;
         }
-        else if (ev->data1 == key_multi_msgplayer[7] || ev->data1 == key_multi_msgplayer2[7])
+        else if (I_Input_Activated(INPUT_MULTI_MSGPLAYER8))
         {
             sendto = CT_PLR_PLAYER8;
         }
@@ -245,6 +245,10 @@ boolean CT_Responder (event_t *ev)
     }
     else
     {
+        if (ev->type != ev_keydown)
+        {
+            return false;
+        }
         if (altdown)
         {
             if (ev->data1 >= '0' && ev->data1 <= '9')
