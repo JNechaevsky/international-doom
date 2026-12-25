@@ -48,6 +48,9 @@ void D_DoomMain (void);
 
 int main(int argc, char **argv)
 {
+    // [PN] Remember the owner of the fatal-error path before any workers start.
+    I_SetMainThread();
+
     // save arguments
 
     myargc = argc;

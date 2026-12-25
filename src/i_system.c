@@ -282,7 +282,24 @@ boolean I_SystemUsesDarkTheme (void)
 // I_Error
 //
 
-static boolean already_quitting = false;
+static SDL_atomic_t already_quitting;
+static SDL_atomic_t fatal_pending;
+static char fatal_message[I_ERROR_MESSAGE_BUFSIZE];
+static SDL_threadID main_thread_id;
+
+void I_SetMainThread (void)
+{
+    main_thread_id = SDL_ThreadID();
+}
+
+void I_HandlePendingError (void)
+{
+    if (SDL_AtomicGet(&fatal_pending) == 2
+     && SDL_AtomicCAS(&fatal_pending, 2, 3))
+    {
+        I_Error("%s", fatal_message);
+    }
+}
 
 #ifdef _WIN32
 #define I_ERROR_DIALOG_CLASS_NAME L"InterErrorDialogWindow"
@@ -1177,14 +1194,32 @@ void I_Error (const char *error, ...)
     atexit_listentry_t *entry;
     boolean exit_gui_popup;
 
-    if (already_quitting)
+    // [PN] Fatal errors from a worker thread must not run shutdown callbacks:
+    // they touch the SDL window and would deadlock against the main thread,
+    // which is waiting for the workers.  Hand the message over to main and
+    // park this thread until the owner terminates the process.
+    if (SDL_ThreadID() != main_thread_id)
     {
-        fprintf(stderr, "Warning: recursive call to I_Error detected.\n");
-        exit(-1);
+        if (SDL_AtomicCAS(&fatal_pending, 0, 1))
+        {
+            va_start(argptr, error);
+            M_vsnprintf(fatal_message, sizeof(fatal_message), error, argptr);
+            va_end(argptr);
+            SDL_AtomicSet(&fatal_pending, 2);
+        }
+
+        for (;;)
+            SDL_Delay(1000);
     }
-    else
+
+    // [PN] Only one thread may run the fatal exit path.  With slab workers,
+    // several threads can hit the same error at once; additional callers must
+    // not run exit handlers or call exit() while the first one is showing the
+    // error dialog.  Keep them parked until the owner terminates the process.
+    if (!SDL_AtomicCAS(&already_quitting, 0, 1))
     {
-        already_quitting = true;
+        for (;;)
+            SDL_Delay(1000);
     }
 
     // Message first.

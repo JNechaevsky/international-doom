@@ -1584,7 +1584,8 @@ void R_PrecacheLevel (void)
             // [PN] Must use the raw-flat path here; the plain W_CacheLumpNum
             // blanket-converts PNG lumps to a Doom patch, poisoning lump->cache
             // before render-time W_CacheLumpNumAsRaw reads it.
-            W_CacheLumpNumAsRaw(firstflat + i, PU_CACHE);
+            // [MT] PU_STATIC: keep flats resident for slab workers.
+            W_CacheLumpNumAsRaw(firstflat + i, PU_STATIC);
         }
     }
 
@@ -1618,7 +1619,8 @@ void R_PrecacheLevel (void)
             texture_t * const texture = textures[i];
             for (int j = 0; j < texture->patchcount; ++j)
             {
-                W_CacheLumpNum(texture->patches[j].patch, PU_CACHE);
+                // [MT] PU_STATIC: keep texture patches resident for slab workers.
+                W_CacheLumpNum(texture->patches[j].patch, PU_STATIC);
             }
         }
     }
@@ -1643,7 +1645,8 @@ void R_PrecacheLevel (void)
                 const short *sflump = sprites[i].spriteframes[j].lump;
                 for (int k = 0; k < 8; ++k)
                 {
-                    W_CacheLumpNum(firstspritelump + sflump[k], PU_CACHE);
+                    // [MT] PU_STATIC: keep sprite patches resident for slab workers.
+                    W_CacheLumpNum(firstspritelump + sflump[k], PU_STATIC);
                 }
             }
         }

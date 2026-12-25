@@ -54,6 +54,10 @@ void I_Quit (void) NORETURN;
 
 extern boolean i_error_safe;
 extern char *i_error_title;
+
+// [PN] Fatal errors from worker threads are handed over to the main thread.
+void I_SetMainThread (void);
+void I_HandlePendingError (void);
 void I_Error (const char *error, ...) NORETURN PRINTF_ATTR(1, 2);
 
 void *I_Realloc(void *ptr, size_t size);

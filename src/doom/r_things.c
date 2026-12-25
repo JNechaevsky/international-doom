@@ -1525,14 +1525,12 @@ static void R_ProjectSprite (const mobj_t *const thing)
 // -----------------------------------------------------------------------------
 
 // [PN] Pin all sprite patches on main so slab workers never call W_CacheLumpNum.
+// [MT] Refresh every level: other code may have moved or downgraded a lump
+// since the previous map, so cached pointers must not outlive it.
 void R_SlabPinSprites (void)
 {
-    if (slab_sprpatch != NULL && slab_sprpatch_num == numspritelumps)
-    {
-        return;
-    }
-
-    slab_sprpatch = I_Realloc(slab_sprpatch, (size_t)numspritelumps * sizeof(*slab_sprpatch));
+    if (slab_sprpatch == NULL || slab_sprpatch_num != numspritelumps)
+        slab_sprpatch = I_Realloc(slab_sprpatch, (size_t)numspritelumps * sizeof(*slab_sprpatch));
 
     for (int i = 0 ; i < numspritelumps ; i++)
     {

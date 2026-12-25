@@ -92,12 +92,10 @@ static int          slab_flats_num;
 
 void R_SlabPinFlats (void)
 {
-    if (slab_flats != NULL && slab_flats_num == numflats)
-    {
-        return;
-    }
-
-    slab_flats = I_Realloc(slab_flats, (size_t)numflats * sizeof(*slab_flats));
+    // [MT] Refresh every level: other code may have moved or downgraded a flat
+    // since the previous map, so cached pointers must not outlive it.
+    if (slab_flats == NULL || slab_flats_num != numflats)
+        slab_flats = I_Realloc(slab_flats, (size_t)numflats * sizeof(*slab_flats));
 
     for (int i = 0 ; i < numflats ; i++)
     {

@@ -244,7 +244,18 @@ void I_ThreadsRunRange (const int count, const int chunk, i_threadsrange_t fn, v
 
         I_ThreadsTakeRange();
 
-        SDL_SemWait(done_sem);
+        // [PN] A worker that hits I_Error parks and hands the message to main,
+        // so it cannot post done_sem.  Keep checking for that handoff instead
+        // of blocking forever on the semaphore.
+        for (;;)
+        {
+            I_HandlePendingError();
+
+            if (SDL_SemWaitTimeout(done_sem, 10) == 0)
+                break;
+        }
+
+        I_HandlePendingError();
     }
     else
     {
